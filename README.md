@@ -1,31 +1,33 @@
-# FastPrint — In Tài Liệu Nhanh
+# FastPrint — In Tài Liệu Nhanh (v2.0.0)
 
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%2064--bit-0078D6?logo=windows&logoColor=white)
 ![Python](https://img.shields.io/badge/Python-3.11%2B-blue?logo=python&logoColor=white)
-![UI](https://img.shields.io/badge/UI-PySide6%20(Qt6)-41CD52)
-![License](https://img.shields.io/badge/Visibility-Private-64748B)
+![UI](https://img.shields.io/badge/UI-Edge%20WebView2-0078D7)
+![Release](https://img.shields.io/badge/Release-v2.0.0-16A34A)
 
-Ứng dụng desktop Windows độc lập giúp **in hàng loạt tài liệu hỗn hợp** (`PDF`, `Excel`, `Word`, `Hình ảnh`) tốc độ cao trên máy in văn phòng A4/A5 (USB / mạng LAN), tích hợp **Watch Folder** chạy nền khay hệ thống, xem trước trực tiếp, ghi đè thông số riêng từng file, và hệ thống **log DEBUG + xuất gói chẩn đoán ZIP** hỗ trợ fix bug nhanh.
+Ứng dụng desktop Windows độc lập giúp **in hàng loạt tài liệu hỗn hợp** (`PDF`, `Excel`, `Word`, `Hình ảnh`) tốc độ cao trên máy in văn phòng A4/A5 (USB / mạng LAN), với giao diện 2 cột tối giản trên **Edge WebView2**, xem trước tờ giấy độ phân giải cao có **zoom/pan**, **mở khóa PDF mật khẩu (RAM)**, **in 2 mặt thủ công**, **Watch Folder** chạy nền khay hệ thống, và hệ thống **log DEBUG + xuất gói chẩn đoán ZIP**.
 
 📖 **Hướng dẫn sử dụng chi tiết:** xem [HUONG_DAN_SU_DUNG.md](HUONG_DAN_SU_DUNG.md) hoặc file text đi kèm ứng dụng [HUONG_DAN_SU_DUNG.txt](HUONG_DAN_SU_DUNG.txt).
 
 ---
 
-## Tính năng nổi bật
+## Tính năng nổi bật (v2.0.0)
 
-- **Đa định dạng, chuẩn hóa PDF có cache đĩa:**
-  - `PDF` (`.pdf`): kiểm tra mật khẩu/lỗi/số trang bằng `pypdf`.
-  - `Excel` (`.xlsx`, `.xls`): chuyển qua Microsoft Excel COM (1 phiên nền cho cả lô, copy tạm chống khóa file); **mặc định giữ nguyên Page Setup gốc**, tùy chọn bật **Tự căn vừa 1 trang ngang** & chọn sheet.
-  - `Word` (`.docx`, `.doc`): chuyển qua Microsoft Word COM.
-  - `Hình ảnh` (`.jpg`, `.jpeg`, `.png`, `.tif`, `.tiff`, `.bmp`): `Pillow` tự xoay EXIF, hỗ trợ TIFF nhiều trang, làm phẳng nền trong suốt sang trắng, căn giữa A4/A5 ở 300 DPI.
-- **Động cơ in kép (Dual Engine):**
-  - Chính: `SumatraPDF.exe` (nhúng sẵn trong bản build portable Windows) — in vector siêu tốc, dữ liệu mạng LAN nhẹ.
-  - Dự phòng: `PyPDFium2 + Win32 GDI (DEVMODE)`.
-- **2 chế độ đẩy lệnh thông minh:**
-  - **Gộp 1 lệnh siêu tốc (mặc định):** giữ chặt thứ tự, tự tách cụm liên tiếp khi có file ghi đè cấu hình phần cứng khác (vd `A4 → A4 → A5 → A4`), tự chèn **trang trắng** sau file/bản sao lẻ khi in 2 mặt để không bị dính mặt.
-  - **In từng file riêng lẻ:** đẩy từng Print Job độc lập lên Windows Print Spooler.
-- **Watch Folder + Khay hệ thống (System Tray):** chờ file ghi ổn định (`2.5s`), in ngầm tự động, phân loại `Da_In/` (chống ghi đè & không in trùng) và `Loi/` (kèm `.error.txt`).
-- **Log chuyên sâu để fix bug:** Rotating UTF-8 DEBUG logs (`logs/fastprint_YYYY-MM-DD.log`), crash hooks (`logs/crash_*.log`), và nút 1 click **`[🐞 Xuất gói lỗi ZIP]`**.
+- **Giao diện 2 cột tối giản (Edge WebView2):**
+  - Cột trái: `+ Thêm file` / `+ Thêm thư mục`, thẻ chọn máy in + **Thuộc tính máy in gốc Windows** + trạng thái trực tiếp + **In trang thử**, nút **`BẮT ĐẦU IN` / `DỪNG IN`**, bộ đếm trang/tờ giấy, **xem trước nguyên tờ giấy** (có lề vật lý máy in & khung nét đứt vùng in), nút `Watch Folder` và `Cài đặt`.
+  - Cột phải: hàng đợi in kéo-thả file/thư mục & kéo-thả đổi thứ tự, tìm kiếm/lọc/sắp xếp, **ẩn/hiện cột**, **lưu/mở `.fpqueue.json`**, menu chuột phải đầy đủ, báo cáo sau khi in + **`In lại file lỗi`**, và ngăn **Live Log** thu gọn được.
+- **Xem trước phóng to, Zoom/Pan & Căn chỉnh ảnh:**
+  - Zoom `50%`–`400%` (`Ctrl + Con lăn chuột`, nhấp đúp `200%`, phím tắt `+`/`-`/`0`/`←`/`→`/`Esc`), kéo chuột 4 hướng không cắt mép; hỗ trợ **xoay 90° & kéo đặt vị trí ảnh trực tiếp trên tờ giấy**.
+- **Cài đặt tìm kiếm xuyên tab & Ghi đè từng file:**
+  - Modal Cài đặt 4 tab có ô tìm kiếm lọc tức thì trên **tất cả các tab**, kèm Xuất/Nhập/Đặt lại mặc định.
+  - Cấu hình riêng từng file với nút **`Trước` / `Sau`**.
+- **Mở khóa PDF mật khẩu (RAM-only):** thanh thông báo nhập mật khẩu áp dụng cho từng file hoặc cả lô; mật khẩu không bao giờ ghi ra đĩa hay log.
+- **Động cơ in kép & In 2 mặt thủ công:**
+  - Chính: `SumatraPDF.exe` (nhúng sẵn trong bản build portable Windows). Dự phòng: `PyPDFium2 + Win32 GDI (DEVMODE)`.
+  - **Gộp 1 lệnh siêu tốc** (giữ chặt thứ tự, tự tách cụm khi ghi đè phần cứng, tự chèn trang trắng sau file lẻ khi in 2 mặt gộp) hoặc **In từng file riêng lẻ**.
+  - **In 2 mặt thủ công (Manual Duplex):** in trang lẻ → dừng hướng dẫn lật giấy → in trang chẵn đảo ngược.
+- **Watch Folder + Khay hệ thống (`pystray`):** chờ file ghi ổn định (`2.5s`), in ngầm tự động, phân loại `Da_In/` và `Loi/` (kèm `.error.txt`).
+- **Log chuyên sâu:** Rotating UTF-8 DEBUG logs (`logs/fastprint_YYYY-MM-DD.log`), crash hooks (`logs/crash_*.log`), và nút 1 click **Xuất gói chẩn đoán lỗi (ZIP)**.
 
 ---
 
@@ -50,10 +52,6 @@ python main.py
 
 ### Chạy kiểm thử tự động
 ```bash
-# Linux headless
-QT_QPA_PLATFORM=offscreen pytest -v
-
-# Windows
 pytest -v
 ```
 
@@ -61,7 +59,7 @@ pytest -v
 ```powershell
 .\build_windows.ps1
 ```
-Hoặc để **GitHub Actions** (`.github/workflows/build-windows.yml`) tự động test + tải `SumatraPDF` portable + build PyInstaller `--onedir` + đóng gói `FastPrint_Portable.zip`. Khi push tag `v*` (ví dụ `v1.0.0`), workflow tự tạo GitHub Release đính kèm file ZIP và HDSD.
+Hoặc để **GitHub Actions** (`.github/workflows/build-windows.yml`) tự động test + tải `SumatraPDF` portable + build PyInstaller `--onedir` + verify `--self-test` + đóng gói `FastPrint_Portable.zip`. Khi push tag `v*` (ví dụ `v2.0.0`), workflow tự tạo GitHub Release đính kèm file ZIP và HDSD.
 
 ---
 
@@ -78,16 +76,14 @@ fast-print/
 │   ├── paths.py                   # Đường dẫn app, _internal, SumatraPDF, HDSD
 │   ├── logging_setup.py           # Log DEBUG xoay vòng, crash hooks, xuất ZIP lỗi
 │   ├── models.py                  # Dataclasses, enums, cấu hình & ghi đè từng file
-│   ├── settings.py                # Đọc/ghi settings.json nguyên tử
-│   ├── page_ranges.py             # Phân tích & kiểm tra khoảng trang
-│   ├── scanner.py                 # Quét file/thư mục, sắp xếp tự nhiên, bộ lọc
-│   ├── converter.py               # PDF/Image/Excel/Word COM converter + cache đĩa
-│   ├── batch_planner.py           # Gộp cụm đúng thứ tự, chèn trang trắng 2 mặt
-│   ├── printer_discovery.py       # Liệt kê máy in Windows (win32print)
-│   ├── print_engine.py            # Động cơ kép SumatraPDF & Win32 GDI
-│   ├── watch_folder.py            # Giám sát Watch Folder + Da_In/Loi
-│   ├── worker.py                  # QThread workers cho UI không giật
-│   └── ui/                        # Giao diện PySide6 (3 vùng + System Tray)
-├── scripts/generate_icon.py       # Tạo icon đa kích thước assets/app_icon.ico
-└── tests/                         # Bộ kiểm thử pytest (49+ tests)
+│   ├── password_store.py          # Kho lưu mật khẩu PDF tạm trên RAM
+│   ├── sheet_preview.py           # Render xem trước tờ giấy có lề máy in
+│   ├── converter.py               # Chuẩn hóa PDF/Excel/Word/Ảnh có cache đĩa
+│   ├── batch_planner.py           # Gộp lệnh in, chèn trang trắng 2 mặt
+│   ├── print_engine.py            # SumatraPDF, Win32 GDI & Manual Duplex
+│   ├── printer_discovery.py       # Dò máy in, trạng thái, lề in, hộp thoại gốc
+│   ├── watch_folder.py            # Watch Folder debounce & phân loại Da_In/Loi
+│   ├── web/                       # Giao diện HTML/CSS/JS thuần (WebView2)
+│   └── webui/                     # Cầu nối RPC Python <-> WebView2 & System Tray
+└── tests/                         # Bộ kiểm thử tự động pytest (53 tests)
 ```
