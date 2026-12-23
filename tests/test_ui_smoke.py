@@ -154,10 +154,14 @@ def test_main_self_test_cli():
         cwd=str(repo_root),
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         env=env,
         timeout=30,
     )
     assert proc.returncode == 0, f"stderr={proc.stderr}\nstdout={proc.stdout}"
-    report = json.loads(proc.stdout.strip().splitlines()[-1])
+    lines = proc.stdout.strip().splitlines()
+    assert lines, f"Empty stdout from --self-test; stderr={proc.stderr}"
+    report = json.loads(lines[-1])
     assert report["ok"] is True
     assert report["errors"] == []

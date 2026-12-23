@@ -49,7 +49,9 @@ def run_self_test() -> int:
         pass
     if sys.stdout is not None:
         try:
-            print(report_text, flush=True)
+            if hasattr(sys.stdout, "reconfigure"):
+                sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+            print(json.dumps(report, ensure_ascii=True), flush=True)
         except Exception:
             pass
     return 0 if not errors else 1
