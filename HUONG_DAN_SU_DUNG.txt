@@ -1,0 +1,295 @@
+================================================================================
+         HƯỚNG DẪN SỬ DỤNG PHẦN MỀM FASTPRINT — IN TÀI LIỆU NHANH (v1.0.0)
+                      Tài liệu cầm tay chỉ việc cho người dùng
+================================================================================
+
+Chào bạn! FastPrint giúp bạn in hàng chục đến hàng trăm tài liệu hỗn hợp
+(PDF, Excel, Word, Hình ảnh) CHỈ VỚI 1 LẦN BẤM — không còn phải mở từng file
+rồi lặp lại thao tác Ctrl + P mệt mỏi nữa.
+
+
+================================================================================
+PHẦN 1. GIỚI THIỆU & YÊU CẦU HỆ THỐNG
+================================================================================
+
+1. Các định dạng tài liệu hỗ trợ in tự động:
+   - PDF:        .pdf
+   - Excel:      .xlsx, .xls
+   - Word:       .docx, .doc
+   - Hình ảnh:   .jpg, .jpeg, .png, .tif, .tiff (kể cả nhiều trang), .bmp
+   * Phần mềm TỰ ĐỘNG BỎ QUA file khóa tạm của Office (~$...) và file rác
+     hệ thống (Thumbs.db, .DS_Store, desktop.ini).
+
+2. Yêu cầu máy tính:
+   - Windows 10 hoặc Windows 11 (64-bit).
+   - Máy in văn phòng khổ A4/A5 (cắm USB hoặc kết nối mạng LAN).
+   - Máy tính cần cài sẵn Microsoft Office (Excel / Word) nếu bạn có in file
+     .xlsx, .xls, .docx, .doc.
+   - Đã nhúng sẵn công cụ in vector tốc độ cao SumatraPDF bên trong gói tải
+     về — bạn KHÔNG cần cài thêm Adobe Reader hay Foxit Reader.
+
+
+================================================================================
+PHẦN 2. CÁCH GIẢI NÉN & MỞ PHẦN MỀM LẦN ĐẦU
+================================================================================
+
+1. Tải file nén FastPrint_Portable.zip từ trang GitHub Releases của dự án.
+2. Nhấp chuột phải vào FastPrint_Portable.zip -> chọn "Extract All..."
+   (Giải nén tất cả) vào một thư mục cố định dễ tìm, ví dụ: D:\FastPrint\
+   * LƯU Ý: KHÔNG chạy trực tiếp file FastPrint.exe ở bên trong cửa sổ xem
+     file ZIP chưa giải nén! Phải giải nén ra thư mục thật.
+3. Mở thư mục đã giải nén -> nhấp đúp chuột vào file FastPrint.exe để mở app.
+4. Nếu lần đầu mở Windows hiện bảng xanh "Windows protected your PC":
+   - Đây là cảnh báo mặc định của Windows với phần mềm chưa mua chứng chỉ số,
+     KHÔNG phải virus.
+   - Bước 1: Bấm chữ "More info" (Thông tin thêm).
+   - Bước 2: Bấm nút "Run anyway" (Vẫn chạy).
+   Từ lần thứ 2 trở đi phần mềm sẽ mở thẳng, tốc độ mở dưới 1 giây.
+5. Tự động nhớ cấu hình:
+   Mọi tùy chọn bạn chỉnh (máy in mặc định, khổ giấy, số bản, 1 mặt / 2 mặt,
+   tùy chọn Excel, thư mục Watch Folder...) sẽ tự động lưu vào file
+   settings.json nằm cạnh FastPrint.exe (hoặc %LOCALAPPDATA%\FastPrint nếu
+   thư mục cài đặt bị khóa quyền ghi).
+
+
+================================================================================
+PHẦN 3. LÀM QUEN GIAO DIỆN 3 VÙNG TRÊN MÀN HÌNH
+================================================================================
+
+Thanh công cụ trên cùng:
+  [+ Thêm file]          Chọn 1 hoặc nhiều file rời.
+  [+ Chọn thư mục]       Nạp cả thư mục (có hỏi quét cả thư mục con hay không).
+  [👁 Watch Folder]      Cấu hình & bật/tắt chế độ tự động in khi thả file.
+  [📋 Mở thư mục Log]    Mở ngay thư mục logs/ chứa file nhật ký chi tiết.
+  [🐞 Xuất gói lỗi ZIP]  Đóng gói 1 click gửi kỹ thuật viên khi cần fix bug.
+  [❓ Hướng dẫn]         Mở lại đúng tài liệu HUONG_DAN_SU_DUNG.txt này.
+
+3 khu vực làm việc chính (từ trái sang phải):
+  1. BÊN TRÁI — HÀNG ĐỢI IN:
+     Hiển thị danh sách file, ô tick chọn in, số trang, số bản, nhãn ghi đè,
+     trạng thái (Chờ / Đang chuyển… / Sẵn sàng / Đang in… / Hoàn tất / Lỗi).
+  2. Ở GIỮA — XEM TRƯỚC & GHI ĐÈ RIÊNG:
+     Khung trên xem trước nội dung từng trang tài liệu (có nút lật trang,
+     phóng to / thu nhỏ / vừa khung). Khung dưới cho phép ghi đè thông số
+     in RIÊNG cho file đang chọn.
+  3. BÊN PHẢI — CẤU HÌNH IN CHUNG:
+     Chọn máy in, chế độ đẩy lệnh, khổ giấy, số bản, 1/2 mặt, hướng giấy,
+     tỷ lệ, màu sắc, khoảng trang, tùy chọn Excel và ngưỡng cảnh báo an toàn.
+
+Phía dưới cùng:
+  - Khung "Nhật ký hoạt động (Log trực tiếp)": hiện tiến trình thời gian thực.
+  - Thanh tổng kết số file / tổng số trang + thanh phần trăm + nút
+    [⏸ Tạm dừng], [✖ Hủy], và nút lớn màu xanh [🖨 BẮT ĐẦU IN].
+
+
+================================================================================
+PHẦN 4. HƯỚNG DẪN IN HÀNG LOẠT — 5 BƯỚC CHUẨN
+================================================================================
+
+--------------------------------------------------------------------------------
+BƯỚC 1: NẠP FILE, LỌC & SẮP XẾP THỨ TỰ IN
+--------------------------------------------------------------------------------
+Bạn có thể nạp file bằng 1 trong 3 cách (kết hợp cả 3 đều được):
+  - Cách 1: Bấm [+ Thêm file] -> giữ Ctrl hoặc Shift để chọn hàng loạt file.
+  - Cách 2: Bấm [+ Chọn thư mục] -> chọn thư mục -> tích "Quét luôn các thư
+            mục con bên trong" nếu muốn lấy file cả ở thư mục lồng nhau.
+  - Cách 3: Kéo-thả trực tiếp file hoặc thư mục từ Windows Explorer vào bảng
+            Hàng đợi in.
+
+Lọc & Sắp xếp:
+  - Gõ từ khóa vào ô "Tìm tên file…" để lọc nhanh.
+  - Chọn loại file (Tất cả / PDF / Excel / Word / Ảnh).
+  - Chọn kiểu sắp xếp:
+      * Tên tự nhiên (1, 2, 10): giúp file TK_2.pdf luôn in TRƯỚC TK_10.pdf.
+      * Ngày sửa mới nhất.
+      * Theo thư mục.
+      * Thứ tự thủ công: kéo-thả trực tiếp dòng lên/xuống hoặc bấm nút [↑] [↓].
+
+--------------------------------------------------------------------------------
+BƯỚC 2: XEM TRƯỚC (PREVIEW) & GHI ĐÈ RIÊNG TỪNG FILE
+--------------------------------------------------------------------------------
+- Bấm chuột vào bất kỳ dòng nào trong Hàng đợi để xem trước ở khung giữa:
+    * PDF hiển thị tức thì.
+    * Excel / Word / Ảnh sẽ tự chuyển sang PDF ở nền (lưu cache để lúc bấm In
+      KHÔNG phải chuyển đổi lại lần 2).
+- Muốn cả lô in 1 bản A4 đen trắng, nhưng RIÊNG 1 file nào đó in 3 bản, khổ
+  A5 hoặc in màu?
+    * Bấm chọn đúng file đó.
+    * Tại mục "Ghi đè riêng cho file đang chọn" (nửa dưới cột giữa), chỉnh
+      thông số muốn đổi (ô nào để "Theo chung" sẽ dùng cấu hình cột phải).
+    * Hàng đợi sẽ hiện dấu "*" ở cột Bản và mô tả ghi đè màu xanh dương.
+    * Bấm [↺ Xóa ghi đè (về mặc định)] nếu muốn bỏ ghi đè cho file đó.
+
+--------------------------------------------------------------------------------
+BƯỚC 3: CHỌN CẤU HÌNH IN CHUNG (CỘT BÊN PHẢI)
+--------------------------------------------------------------------------------
+1. Máy in: chọn đúng máy in (bấm nút 🔄 nếu vừa cắm USB hoặc vừa bật máy in).
+2. Chế độ đẩy lệnh:
+   - (•) Gộp 1 lệnh in siêu tốc [KHUYÊN DÙNG]:
+         Gộp các file liên tiếp cùng cấu hình giấy/mặt/màu thành 1 lệnh in
+         duy nhất -> máy in chạy liên tục, giữ chặt thứ tự, không bị lệnh in
+         của người khác trên mạng LAN chen ngang!
+         Nếu có file xen kẽ cấu hình khác (vd A4, A4, A5, A4), app tự tách
+         thành các cụm liên tiếp đúng thứ tự ban đầu (A4x2 -> A5 -> A4).
+   - ( ) In từng file riêng lẻ:
+         Mỗi file là 1 lệnh in độc lập trong hàng đợi Windows (Print Queue),
+         tiện nếu muốn tự hủy lẻ từng file ở máy in.
+3. Thông số trang in:
+   - Khổ giấy: A4 hoặc A5.
+   - Số bản in: từ 1 đến 99 bản.
+   - Mặt in: 1 mặt / 2 mặt lật cạnh dài (như lật sách dọc) / 2 mặt lật cạnh
+     ngắn (như lật lịch ngang).
+   - Hướng giấy: Tự động theo nội dung / Khổ dọc / Khổ ngang.
+   - Tỷ lệ: Vừa trang (Fit to Page) hoặc Giữ kích thước gốc.
+   - Màu sắc: Đen trắng (nhanh & tiết kiệm mực) hoặc In màu.
+   - Khoảng trang: Tất cả / Chỉ trang đầu / Tùy chỉnh (vd: "1-3, 5, 8-").
+4. Tự chèn trang trắng sau file lẻ (in 2 mặt gộp):
+   - NÊN GIỮ DẤU TÍCH! Ví dụ bạn in 2 file, file 1 có 3 trang và in 2 mặt:
+     app tự chèn 1 trang trắng sau trang 3 để trang 1 của file 2 (hoặc bản
+     sao thứ 2) luôn bắt đầu ở mặt trước tờ giấy mới, không bị in dính nhau.
+
+--------------------------------------------------------------------------------
+BƯỚC 4: TÙY CHỌN RIÊNG CHO FILE EXCEL (.xlsx, .xls)
+--------------------------------------------------------------------------------
+- [ ] Tự căn vừa 1 trang ngang (MẶC ĐỊNH: TẮT):
+      * Khi TẮT (mặc định): giữ nguyên 100% căn lề, vùng in (Print Area) và
+        Page Setup gốc bạn đã chỉnh trong file Excel.
+      * Khi BẬT: app tự ép tất cả cột nằm gọn trên 1 trang ngang, lề hẹp 0.25",
+        và tự xoay Ngang nếu bảng rộng.
+- Sheet in:
+      * "Tất cả sheet hiển thị" (mặc định): bỏ qua sheet bị ẩn và sheet trống.
+      * "Chỉ sheet đầu / đang mở": chỉ in 1 sheet chính.
+
+--------------------------------------------------------------------------------
+BƯỚC 5: BẤM [🖨 BẮT ĐẦU IN] & XỬ LÝ KHI ĐANG IN
+--------------------------------------------------------------------------------
+1. App sẽ tự chạy bước KIỂM TRA TRƯỚC (Pre-flight): chuyển đổi toàn bộ các
+   file đã tick sang PDF và đếm chính xác tổng số trang.
+2. Nếu có 1 vài file bị lỗi (vd PDF khóa mật khẩu, file hỏng...):
+   App KHÔNG bỏ dở âm thầm — sẽ liệt kê rõ tên file + lý do lỗi và hỏi bạn:
+     * [Yes]: In tất cả các file hợp lệ (bỏ qua file lỗi).
+     * [Cancel]: Dừng lại để bạn kiểm tra.
+3. Nếu tổng số trang vượt ngưỡng an toàn (mặc định 100 trang, chỉnh được ở
+   mục "Hỏi xác nhận khi vượt"): app hiện hộp thoại xác nhận số file, số trang,
+   số tờ giấy ước tính và tên máy in trước khi đẩy lệnh.
+4. Trong lúc in bạn có thể bấm [⏸ Tạm dừng] / [▶ Tiếp tục] hoặc [✖ Hủy].
+5. Sau khi xong, nếu còn file lỗi, bấm nút [↻ In lại file lỗi] để chỉ tick và
+   in lại đúng những file bị lỗi trước đó.
+
+
+================================================================================
+PHẦN 5. CHẾ ĐỘ WATCH FOLDER (TỰ ĐỘNG THEO DÕI THƯ MỤC & CHẠY NỀN)
+================================================================================
+
+Dùng khi bạn muốn cứ lưu hoặc copy file vào 1 thư mục là máy in TỰ IN luôn
+không cần mở giao diện bấm nút mỗi lần!
+
+Cách bật:
+1. Đầu tiên, chọn sẵn Máy in & Cấu hình in chung ở cột bên phải màn hình chính
+   (Watch Folder sẽ dùng đúng cấu hình này).
+2. Bấm nút [👁 Watch Folder: TẮT] ở thanh trên cùng.
+3. Chọn thư mục cần theo dõi (vd D:\TuDongIn\).
+4. Tùy chọn tích "Quét cả các thư mục con" nếu cần.
+5. "Chờ file ổn định" (mặc định 2.5 giây): app đợi file copy xong hẳn mới in,
+   tránh lỗi in nửa chừng khi file còn đang tải về.
+6. Bấm [▶ Bắt đầu theo dõi]. Nút trên thanh công cụ chuyển sang màu xanh lá:
+   [👁 Watch Folder: BẬT].
+
+Cách app tự động phân loại file trong Watch Folder:
+  - In thành công -> Tự chuyển file gốc vào thư mục con:  Da_In\
+    (Nếu trùng tên file cũ, tự thêm ngày giờ vào tên để KHÔNG ghi đè mất file
+     và KHÔNG bao giờ in trùng 2 lần).
+  - In bị lỗi     -> Tự chuyển file gốc vào thư mục con:  Loi\
+    Kèm theo 1 file giải thích chi tiết: <tên_file>.error.txt
+
+Chạy nền ở Khay hệ thống (System Tray):
+  - Khi Watch Folder đang BẬT, nếu bạn bấm dấu [X] đóng cửa sổ, FastPrint sẽ
+    thu nhỏ xuống góc dưới bên phải màn hình (gần đồng hồ Windows) và tiếp tục
+    canh thư mục ngầm.
+  - Nhấp đúp biểu tượng FastPrint ở khay hệ thống để mở lại cửa sổ.
+  - Muốn thoát phần mềm hoàn toàn: nhấn Ctrl + Q hoặc chuột phải vào biểu tượng
+    ở khay hệ thống -> chọn "Thoát hẳn".
+
+
+================================================================================
+PHẦN 6. XỬ LÝ CÁC LỖI THƯỜNG GẶP (TROUBLESHOOTING)
+================================================================================
+
+1. Lỗi "File PDF có mật khẩu bảo vệ":
+   -> Mở file PDF đó, gỡ mật khẩu (hoặc In ra Microsoft Print to PDF không đặt
+      mật khẩu) rồi thêm lại vào hàng đợi.
+
+2. File Excel đang mở bị khóa khi in?
+   -> FastPrint đã tự động copy file sang thư mục tạm trước khi mở Excel nền,
+      nên bạn vẫn mở xem bình thường. Nếu vẫn báo lỗi, hãy nhấn Ctrl + S lưu
+      file lại rồi thử bấm In lần nữa.
+
+3. Lỗi Microsoft Excel / Word COM treo nền hoặc không mở được:
+   -> Kiểm tra máy đã cài Microsoft Office chưa. Nếu trước đó từng bị tắt máy
+      đột ngột, mở Task Manager (Ctrl + Shift + Esc) -> tìm và kết thúc (End
+      Task) các tiến trình "Microsoft Excel" / "Microsoft Word" đang treo ngầm,
+      sau đó chạy lại.
+
+4. Không thấy máy in mạng LAN trong danh sách:
+   -> Mở Windows Settings -> Bluetooth & devices -> Printers & scanners để kiểm
+      tra máy in có hiện và in thử "Test Page" được từ Windows không. Sau đó
+      quay lại FastPrint bấm nút làm mới [🔄] cạnh ô chọn máy in.
+
+5. In 2 mặt bị ngược đầu (trang sau bị lộn ngược):
+   -> Đổi tùy chọn "Mặt in" từ "2 mặt (lật cạnh dài)" sang "2 mặt (lật cạnh ngắn)"
+      (hoặc ngược lại đối với tài liệu khổ ngang).
+
+6. Bảng Excel bị cắt ngang cột sang nhiều trang:
+   -> Tích bật "Tự căn vừa 1 trang ngang" trong mục "Tùy chọn file Excel" ở cột
+      cấu hình bên phải.
+
+7. Thả file vào Watch Folder nhưng không thấy máy in chạy:
+   -> Kiểm tra 3 điểm:
+      * Đã chọn Máy in đích ở cột bên phải chưa?
+      * Nút Watch Folder đã chuyển xanh lá "BẬT" chưa?
+      * File đã hết thời gian "Chờ file ổn định" (2.5 giây) chưa? Hãy kiểm tra
+        thư mục con Loi\ xem file có bị chuyển sang đó kèm .error.txt không.
+
+8. File ảnh chụp từ điện thoại bị xoay ngang/dọc sai chiều:
+   -> FastPrint tự động đọc thông tin EXIF của ảnh JPEG để xoay thẳng lại.
+      Nếu vẫn muốn ép cố định, đổi "Hướng giấy" sang "Dọc" hoặc "Ngang".
+
+
+================================================================================
+PHẦN 7. XEM FILE LOG & GỬI GÓI CHẨN ĐOÁN LỖI ĐỂ FIX BUG
+================================================================================
+
+Mọi thao tác kỹ thuật (môi trường máy tính, danh sách máy in, từng bước chuyển
+đổi Office COM, lệnh SumatraPDF gửi đi và toàn bộ traceback khi xảy ra lỗi) đều
+được FastPrint TỰ ĐỘNG ghi lại ở mức chi tiết (DEBUG) để dễ dàng tìm và sửa lỗi.
+
+1. Vị trí lưu File Log:
+   - Thư mục logs\ nằm ngay cạnh FastPrint.exe (hoặc trong
+     %LOCALAPPDATA%\FastPrint\logs\ nếu thư mục app chỉ có quyền đọc).
+   - File log theo ngày: logs\fastprint_YYYY-MM-DD.log (tự xoay vòng tối đa
+     5 MB x 10 file, không làm đầy ổ cứng).
+   - Nếu ứng dụng bị văng đột ngột (crash), chi tiết lỗi sẽ tự lưu vào file:
+     logs\crash_YYYYMMDD_HHMMSS_xxxxxx.log
+
+2. Cách xem File Log nhanh:
+   - Bấm nút [📋 Mở thư mục Log] ở góc trên bên phải cửa sổ FastPrint.
+
+3. Cách gửi thông tin để Fix Bug nhanh nhất (KHUYÊN DÙNG — CHỈ 1 CLICK):
+   - Bấm nút [🐞 Xuất gói lỗi ZIP] ở góc trên bên phải.
+   - Lưu file nén có tên dạng: FastPrint_Debug_YYYYMMDD_HHMMSS.zip
+   - File ZIP này tự động gom đầy đủ:
+       * Các file log gần nhất (fastprint_*.log và crash_*.log nếu có).
+       * File cấu hình hiện tại (settings.json).
+       * Thông tin môi trường (environment_info.json: Windows, Python, danh
+         sách máy in, đường dẫn SumatraPDF…).
+       * 500 dòng log mới nhất (recent_logs.txt).
+   - Gửi file ZIP đó kèm ảnh chụp màn hình (nếu có) và mô tả ngắn bạn vừa bấm
+     thao tác gì — kỹ thuật viên sẽ xác định chính xác nguyên nhân và sửa ngay!
+
+   * Lưu ý bảo mật: Gói chẩn đoán ZIP KHÔNG chứa nội dung tài liệu PDF/Excel/
+     Word của bạn, chỉ chứa nhật ký kỹ thuật và tên file gặp lỗi.
+
+
+================================================================================
+Chúc bạn làm việc hiệu quả & tiết kiệm thật nhiều thời gian với FastPrint!
+================================================================================
