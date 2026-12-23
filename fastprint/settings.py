@@ -1,0 +1,66 @@
+# -*- coding: utf-8 -*-
+"""Đọc và lưu cấu hình ứng dụng nguyên tử vào settings.json."""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import tempfile
+from datetime import datetime
+from pathlib import Path
+
+from fastprint.models import PrintSettings
+
+logger = logging.getLogger("fastprint.settings")
+
+
+def load_settings(path: Path) -> PrintSettings:
+    """Đọc PrintSettings từ JSON. Nếu file hỏng, tự sao lưu *.corrupt.<ts> và trả về mặc định."""
+    target = Path(path)
+    if not target.is_file():
+        logger.debug("Chưa có file cấu hình %s — dùng cấu hình mặc định.", target)
+        return PrintSettings()
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+        settings = PrintSettings.from_dict(raw)
+        logger.debug("Đã nạp cấu hình từ %s", target)
+        return settings
+    except Exception as exc:
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        backup = target.with_name(f"{target.name}.corrupt.{stamp}")
+        try:
+            os.replace(target, backup)
+            logger.warning(
+                "File cấu hình %s bị lỗi (%s). Đã sao lưu thành %s và dùng cấu hình mặc định.",
+                target,
+                exc,
+                backup,
+            )
+        except OSError:
+            logger.warning(
+                "File cấu hình %s bị lỗi (%s), không thể sao lưu. Dùng cấu hình mặc định.",
+                target,
+                exc,
+            )
+        return PrintSettings()
+
+
+def save_settings(settings: PrintSettings, path: Path) -> None:
+    """Ghi PrintSettings nguyên tử (ghi file tạm rồi os.replace)."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(settings.to_dict(), ensure_ascii=False, indent=2)
+    fd, tmp_name = tempfile.mkstemp(prefix=".settings_", suffix=".tmp", dir=str(target.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(payload)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_name, target)
+        logger.debug("Đã lưu cấu hình vào %s", target)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
