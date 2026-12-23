@@ -1,0 +1,33 @@
+# Python & virtual environment
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+
+# Build & packaging
+build/
+dist/
+*.spec.bak
+FastPrint_Portable.zip
+
+# External binaries downloaded at build time
+bin/SumatraPDF*.exe
+bin/*.zip
+
+# Runtime data & logs
+logs/
+cache/
+settings.json
+settings.json.corrupt.*
+*.log
+*.error.txt
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
