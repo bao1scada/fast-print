@@ -42,7 +42,16 @@ def run_self_test() -> int:
         "errors": errors,
         "ok": len(errors) == 0,
     }
-    print(json.dumps(report, ensure_ascii=False))
+    report_text = json.dumps(report, ensure_ascii=False)
+    try:
+        (paths.logs_dir / "self_test.json").write_text(report_text, encoding="utf-8")
+    except OSError:
+        pass
+    if sys.stdout is not None:
+        try:
+            print(report_text, flush=True)
+        except Exception:
+            pass
     return 0 if not errors else 1
 
 

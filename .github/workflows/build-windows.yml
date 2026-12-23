@@ -1,0 +1,144 @@
+name: Build & Release FastPrint (Windows Portable)
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test-linux:
+    name: Test (Ubuntu Python 3.12)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install headless Qt runtime dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libdbus-1-3 libxcb-cursor0 libfontconfig1
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: Run pytest (offscreen Qt)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: pytest -v
+
+  build-windows:
+    name: Build Portable ZIP (Windows x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: Run pytest
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: pytest -v
+
+      - name: Download SumatraPDF 64-bit portable
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "bin" | Out-Null
+          $urls = @(
+            "https://www.sumatrapdfreader.org/dl/rel/3.6.1/SumatraPDF-3.6.1-64.zip",
+            "https://www.sumatrapdfreader.org/dl/rel/3.5.2/SumatraPDF-3.5.2-64.zip"
+          )
+          $zipPath = "bin\sumatra_dl.zip"
+          $ok = $false
+          foreach ($url in $urls) {
+            try {
+              Write-Host "Downloading $url"
+              Invoke-WebRequest -Uri $url -OutFile $zipPath -UserAgent "Mozilla/5.0" -TimeoutSec 120
+              if ((Test-Path $zipPath) -and ((Get-Item $zipPath).Length -gt 1000000)) {
+                $ok = $true
+                break
+              }
+            } catch {
+              Write-Warning "Failed $url : $_"
+            }
+          }
+          if (-not $ok) {
+            throw "Failed to download SumatraPDF from all official URLs."
+          }
+          Expand-Archive -Path $zipPath -DestinationPath "bin\sumatra_tmp" -Force
+          $exe = Get-ChildItem -Path "bin\sumatra_tmp" -Filter "SumatraPDF*.exe" -Recurse | Select-Object -First 1
+          if (-not $exe) { throw "SumatraPDF*.exe not found inside zip!" }
+          Copy-Item -Path $exe.FullName -Destination "bin\SumatraPDF.exe" -Force
+          Remove-Item -Recurse -Force "bin\sumatra_tmp"
+          Remove-Item -Force $zipPath
+          $size = (Get-Item "bin\SumatraPDF.exe").Length
+          Write-Host "SumatraPDF.exe size: $size bytes"
+          if ($size -lt 1000000) { throw "SumatraPDF.exe unexpectedly small!" }
+
+      - name: Build with PyInstaller (--onedir)
+        shell: pwsh
+        run: |
+          pyinstaller FastPrint.spec --noconfirm
+          Copy-Item -Path "HUONG_DAN_SU_DUNG.txt" -Destination "dist\FastPrint\HUONG_DAN_SU_DUNG.txt" -Force
+
+      - name: Verify bundle layout and run frozen self-test
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "dist\FastPrint\FastPrint.exe")) { throw "Missing FastPrint.exe" }
+          if (-not (Test-Path "dist\FastPrint\HUONG_DAN_SU_DUNG.txt")) { throw "Missing HUONG_DAN_SU_DUNG.txt" }
+          $hasSumatra = (Test-Path "dist\FastPrint\_internal\bin\SumatraPDF.exe") -or (Test-Path "dist\FastPrint\bin\SumatraPDF.exe")
+          if (-not $hasSumatra) { throw "Missing bundled SumatraPDF.exe" }
+          $p = Start-Process -FilePath "dist\FastPrint\FastPrint.exe" -ArgumentList "--self-test" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "FastPrint.exe --self-test failed with code $($p.ExitCode)" }
+          $jsonPath = "dist\FastPrint\logs\self_test.json"
+          if (-not (Test-Path $jsonPath)) { throw "Missing $jsonPath after --self-test" }
+          $out = Get-Content -Path $jsonPath -Raw -Encoding UTF8
+          Write-Host "Self-test output: $out"
+          $report = $out | ConvertFrom-Json
+          if (-not $report.ok) { throw "Self-test reported errors: $out" }
+          if (-not $report.sumatra_pdf) { throw "Self-test did not locate bundled SumatraPDF.exe!" }
+          if (-not $report.user_guide) { throw "Self-test did not locate HUONG_DAN_SU_DUNG.txt!" }
+          Remove-Item -Recurse -Force "dist\FastPrint\logs", "dist\FastPrint\cache" -ErrorAction SilentlyContinue
+
+      - name: Package FastPrint_Portable.zip
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "dist\FastPrint\*" -DestinationPath "FastPrint_Portable.zip" -CompressionLevel Optimal
+          $sz = (Get-Item "FastPrint_Portable.zip").Length
+          Write-Host "FastPrint_Portable.zip size: $([math]::Round($sz / 1MB, 2)) MB"
+
+      - name: Upload portable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FastPrint_Portable
+          path: |
+            FastPrint_Portable.zip
+            HUONG_DAN_SU_DUNG.txt
+
+      - name: Publish GitHub Release on tag push
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            FastPrint_Portable.zip
+            HUONG_DAN_SU_DUNG.txt
