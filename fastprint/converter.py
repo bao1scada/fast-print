@@ -1,0 +1,535 @@
+# -*- coding: utf-8 -*-
+"""Chuẩn hóa mọi loại tài liệu (PDF, Excel, Word, Ảnh) về PDF tạm có cache đĩa."""
+from __future__ import annotations
+
+import hashlib
+import logging
+import os
+import shutil
+import sys
+import tempfile
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable
+
+from PIL import Image, ImageOps, ImageSequence
+from pypdf import PdfReader
+
+from fastprint.models import ExcelSheetMode, FileType, OrientationMode, PaperSize
+
+logger = logging.getLogger("fastprint.converter")
+
+_DUMMY_PASSWORD = "__fastprint_no_pwd__"
+_EXCEL_SHEET_VISIBLE = -1
+_EXCEL_PORTRAIT = 1
+_EXCEL_LANDSCAPE = 2
+_WORD_EXPORT_PDF = 17
+_MARGIN_POINTS_NARROW = 18.0  # 0.25 inch
+
+# 300 DPI canvas sizes (portrait)
+_PAPER_PIXELS_300DPI: dict[PaperSize, tuple[int, int]] = {
+    PaperSize.A4: (2480, 3508),
+    PaperSize.A5: (1748, 2480),
+}
+_IMAGE_MARGIN_PX = 71  # ~6 mm at 300 DPI
+
+
+class ConversionError(RuntimeError):
+    """Lỗi khi kiểm tra hoặc chuyển đổi tài liệu sang PDF."""
+
+
+@dataclass(frozen=True)
+class ConversionOptions:
+    excel_auto_fit: bool = False
+    excel_sheet_mode: ExcelSheetMode = ExcelSheetMode.ALL_VISIBLE
+    image_paper_size: PaperSize = PaperSize.A4
+    image_orientation: OrientationMode = OrientationMode.AUTO
+
+    def cache_key_suffix(self, file_type: FileType) -> str:
+        """Chỉ đưa các tùy chọn liên quan tới loại file để tránh làm mất cache không cần thiết."""
+        if file_type == FileType.EXCEL:
+            return f"xl:fit={int(self.excel_auto_fit)}:sheet={self.excel_sheet_mode.value}"
+        if file_type == FileType.IMAGE:
+            return f"img:paper={self.image_paper_size.value}:orient={self.image_orientation.value}"
+        if file_type == FileType.WORD:
+            return "word:v1"
+        return "pdf:v1"
+
+
+@dataclass
+class ConversionResult:
+    source_path: Path
+    pdf_path: Path
+    page_count: int
+    from_cache: bool
+    elapsed_ms: float
+
+
+def _is_sheet_non_empty(ws: Any) -> bool:
+    try:
+        shapes = getattr(ws, "Shapes", None)
+        if shapes is not None and getattr(shapes, "Count", 0) > 0:
+            return True
+    except Exception:
+        pass
+    try:
+        used = ws.UsedRange
+        rows = int(used.Rows.Count)
+        cols = int(used.Columns.Count)
+        if rows > 1 or cols > 1:
+            return True
+        val = getattr(used, "Value2", None)
+        return val is not None and str(val).strip() != ""
+    except Exception:
+        return True
+
+
+def _apply_excel_auto_fit(ws: Any) -> None:
+    ps = ws.PageSetup
+    ps.Zoom = False
+    ps.FitToPagesWide = 1
+    ps.FitToPagesTall = False
+    ps.LeftMargin = _MARGIN_POINTS_NARROW
+    ps.RightMargin = _MARGIN_POINTS_NARROW
+    ps.TopMargin = _MARGIN_POINTS_NARROW
+    ps.BottomMargin = _MARGIN_POINTS_NARROW
+    ps.HeaderMargin = _MARGIN_POINTS_NARROW / 2
+    ps.FooterMargin = _MARGIN_POINTS_NARROW / 2
+    try:
+        used = ws.UsedRange
+        width = float(used.Width)
+        height = float(used.Height)
+        ps.Orientation = _EXCEL_LANDSCAPE if width > height * 1.1 else _EXCEL_PORTRAIT
+    except Exception:
+        ps.Orientation = _EXCEL_PORTRAIT
+
+
+def _apply_excel_sheet_selection_and_export(wb: Any, dest_pdf: Path, options: ConversionOptions) -> None:
+    """Chọn các sheet hợp lệ (bỏ ẩn/trống), tùy chọn Auto-Fit, và xuất PDF."""
+    visible_sheets: list[Any] = []
+    for ws in wb.Worksheets:
+        if getattr(ws, "Visible", _EXCEL_SHEET_VISIBLE) != _EXCEL_SHEET_VISIBLE:
+            continue
+        if not _is_sheet_non_empty(ws):
+            continue
+        visible_sheets.append(ws)
+
+    if not visible_sheets:
+        raise ConversionError("File Excel không có sheet hiển thị nào có dữ liệu.")
+
+    if options.excel_sheet_mode == ExcelSheetMode.FIRST_OR_ACTIVE:
+        active = getattr(wb, "ActiveSheet", None)
+        if active is not None and any(getattr(s, "Name", None) == getattr(active, "Name", object()) for s in visible_sheets):
+            target_sheets = [active]
+        else:
+            target_sheets = [visible_sheets[0]]
+    else:
+        target_sheets = visible_sheets
+
+    if options.excel_auto_fit:
+        for ws in target_sheets:
+            _apply_excel_auto_fit(ws)
+
+    target_names = [str(getattr(s, "Name", "")) for s in target_sheets]
+    if hasattr(wb, "selected_names"):
+        wb.selected_names = target_names
+
+    # Select sheets cleanly so ActiveSheet.ExportAsFixedFormat exports grouped target sheets only
+    target_sheets[0].Select(Replace=True)
+    for ws in target_sheets[1:]:
+        ws.Select(Replace=False)
+
+    active_sheet = getattr(wb, "ActiveSheet", None)
+    dest_str = str(Path(dest_pdf).resolve())
+    if active_sheet is not None and hasattr(active_sheet, "ExportAsFixedFormat"):
+        active_sheet.ExportAsFixedFormat(0, dest_str)
+    else:
+        wb.ExportAsFixedFormat(0, dest_str)
+
+
+def _friendly_office_error(kind: str, src: Path, exc: Exception) -> str:
+    text = str(exc)
+    low = text.lower()
+    if "password" in low or "mật khẩu" in low or "encrypted" in low or "0x800a03ec" in low or "5408" in low:
+        return f"File {kind} '{src.name}' có mật khẩu bảo vệ — vui lòng gỡ mật khẩu trước khi in."
+    if "corrupt" in low or "damaged" in low or "format" in low:
+        return f"File {kind} '{src.name}' bị hỏng hoặc sai định dạng ({text})."
+    return f"Không thể chuyển đổi file {kind} '{src.name}' sang PDF: {text}"
+
+
+class OfficeSession:
+    """Quản lý dùng chung 1 phiên Microsoft Excel/Word COM xuyên suốt cả lô in."""
+
+    def __init__(
+        self,
+        excel_factory: Callable[[], Any] | None = None,
+        word_factory: Callable[[], Any] | None = None,
+        com_init: Callable[[], None] | None = None,
+        com_uninit: Callable[[], None] | None = None,
+    ) -> None:
+        self._excel_factory = excel_factory
+        self._word_factory = word_factory
+        self._com_init = com_init
+        self._com_uninit = com_uninit
+        self._excel_app: Any = None
+        self._word_app: Any = None
+        self._com_initialized = False
+
+    def __enter__(self) -> OfficeSession:
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
+
+    def _ensure_com(self) -> None:
+        if self._com_initialized:
+            return
+        if self._com_init is not None:
+            self._com_init()
+            self._com_initialized = True
+            return
+        if not sys.platform.startswith("win"):
+            raise ConversionError(
+                "Chuyển đổi file Excel/Word yêu cầu chạy trên Windows có cài sẵn Microsoft Office."
+            )
+        try:
+            import pythoncom
+
+            pythoncom.CoInitialize()
+            self._com_initialized = True
+        except Exception as exc:
+            raise ConversionError(f"Không thể khởi tạo Windows COM (pywin32): {exc}") from exc
+
+    def _get_excel(self) -> Any:
+        if self._excel_app is not None:
+            return self._excel_app
+        self._ensure_com()
+        if self._excel_factory is not None:
+            self._excel_app = self._excel_factory()
+            return self._excel_app
+        try:
+            import win32com.client
+
+            app = win32com.client.DispatchEx("Excel.Application")
+            app.Visible = False
+            app.DisplayAlerts = False
+            app.ScreenUpdating = False
+            try:
+                app.AskToUpdateLinks = False
+            except Exception:
+                pass
+            self._excel_app = app
+            logger.debug("Đã khởi chạy phiên Microsoft Excel nền.")
+            return app
+        except Exception as exc:
+            raise ConversionError(
+                f"Không mở được Microsoft Excel trên máy. Vui lòng kiểm tra Office đã cài đặt: {exc}"
+            ) from exc
+
+    def _get_word(self) -> Any:
+        if self._word_app is not None:
+            return self._word_app
+        self._ensure_com()
+        if self._word_factory is not None:
+            self._word_app = self._word_factory()
+            return self._word_app
+        try:
+            import win32com.client
+
+            app = win32com.client.DispatchEx("Word.Application")
+            app.Visible = False
+            app.DisplayAlerts = 0
+            self._word_app = app
+            logger.debug("Đã khởi chạy phiên Microsoft Word nền.")
+            return app
+        except Exception as exc:
+            raise ConversionError(
+                f"Không mở được Microsoft Word trên máy. Vui lòng kiểm tra Office đã cài đặt: {exc}"
+            ) from exc
+
+    def convert_excel_to_pdf(self, src: Path, dest_pdf: Path, options: ConversionOptions) -> None:
+        src = Path(src).resolve()
+        dest_pdf = Path(dest_pdf).resolve()
+        excel_app = self._get_excel()
+        wb = None
+        with tempfile.TemporaryDirectory(prefix="fp_xl_") as tmp_dir:
+            temp_src = Path(tmp_dir) / src.name
+            shutil.copy2(src, temp_src)
+            try:
+                wb = excel_app.Workbooks.Open(
+                    str(temp_src),
+                    ReadOnly=True,
+                    UpdateLinks=0,
+                    IgnoreReadOnlyRecommended=True,
+                    Password=_DUMMY_PASSWORD,
+                )
+                _apply_excel_sheet_selection_and_export(wb, dest_pdf, options)
+                if not dest_pdf.is_file() or dest_pdf.stat().st_size == 0:
+                    raise ConversionError(f"Excel không tạo được file PDF cho '{src.name}'.")
+            except ConversionError:
+                raise
+            except Exception as exc:
+                raise ConversionError(_friendly_office_error("Excel", src, exc)) from exc
+            finally:
+                if wb is not None:
+                    try:
+                        wb.Close(SaveChanges=False)
+                    except Exception:
+                        pass
+
+    def convert_word_to_pdf(self, src: Path, dest_pdf: Path) -> None:
+        src = Path(src).resolve()
+        dest_pdf = Path(dest_pdf).resolve()
+        word_app = self._get_word()
+        doc = None
+        with tempfile.TemporaryDirectory(prefix="fp_wd_") as tmp_dir:
+            temp_src = Path(tmp_dir) / src.name
+            shutil.copy2(src, temp_src)
+            try:
+                doc = word_app.Documents.Open(
+                    str(temp_src),
+                    ConfirmConversions=False,
+                    ReadOnly=True,
+                    AddToRecentFiles=False,
+                    PasswordDocument=_DUMMY_PASSWORD,
+                )
+                doc.ExportAsFixedFormat(
+                    OutputFileName=str(dest_pdf),
+                    ExportFormat=_WORD_EXPORT_PDF,
+                )
+                if not dest_pdf.is_file() or dest_pdf.stat().st_size == 0:
+                    raise ConversionError(f"Word không tạo được file PDF cho '{src.name}'.")
+            except ConversionError:
+                raise
+            except Exception as exc:
+                raise ConversionError(_friendly_office_error("Word", src, exc)) from exc
+            finally:
+                if doc is not None:
+                    try:
+                        doc.Close(SaveChanges=0)
+                    except Exception:
+                        pass
+
+    def close(self) -> None:
+        if self._excel_app is not None:
+            try:
+                self._excel_app.Quit()
+                logger.debug("Đã đóng phiên Microsoft Excel nền.")
+            except Exception as exc:
+                logger.debug("Bỏ qua lỗi khi đóng Excel COM: %s", exc)
+            self._excel_app = None
+
+        if self._word_app is not None:
+            try:
+                self._word_app.Quit()
+                logger.debug("Đã đóng phiên Microsoft Word nền.")
+            except Exception as exc:
+                logger.debug("Bỏ qua lỗi khi đóng Word COM: %s", exc)
+            self._word_app = None
+
+        if self._com_initialized:
+            try:
+                if self._com_uninit is not None:
+                    self._com_uninit()
+                elif sys.platform.startswith("win"):
+                    import pythoncom
+
+                    pythoncom.CoUninitialize()
+            except Exception:
+                pass
+            self._com_initialized = False
+
+
+class DocumentConverter:
+    """Chuyển đổi & kiểm tra tài liệu sang PDF kèm cache theo (path, mtime, size, options)."""
+
+    def __init__(
+        self,
+        cache_dir: Path,
+        office_session_factory: Callable[[], OfficeSession] | None = None,
+    ) -> None:
+        self.cache_dir = Path(cache_dir)
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self._office_session_factory = office_session_factory or OfficeSession
+
+    def create_office_session(self) -> OfficeSession:
+        return self._office_session_factory()
+
+    def _compute_cache_path(self, src: Path, file_type: FileType, options: ConversionOptions) -> Path:
+        st = src.stat()
+        payload = f"{src.resolve()}|{st.st_mtime_ns}|{st.st_size}|{options.cache_key_suffix(file_type)}"
+        digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
+        return self.cache_dir / f"{digest}.pdf"
+
+    @staticmethod
+    def _count_pdf_pages(pdf_path: Path) -> int:
+        try:
+            reader = PdfReader(str(pdf_path))
+            if reader.is_encrypted:
+                ok = reader.decrypt("")
+                if not ok:
+                    raise ConversionError(
+                        f"File PDF '{pdf_path.name}' có mật khẩu bảo vệ — vui lòng gỡ mật khẩu trước khi in."
+                    )
+            count = len(reader.pages)
+        except ConversionError:
+            raise
+        except Exception as exc:
+            raise ConversionError(f"File PDF '{pdf_path.name}' bị hỏng hoặc không đọc được: {exc}") from exc
+        if count <= 0:
+            raise ConversionError(f"File PDF '{pdf_path.name}' không có trang nào.")
+        return count
+
+    def convert_pdf_check(self, src: Path) -> tuple[Path, int]:
+        resolved = Path(src).resolve()
+        if not resolved.is_file():
+            raise ConversionError(f"Không tìm thấy file: {resolved}")
+        count = self._count_pdf_pages(resolved)
+        return resolved, count
+
+    def convert_image_to_pdf(
+        self,
+        src: Path,
+        dest_pdf: Path,
+        paper_size: PaperSize = PaperSize.A4,
+        orientation: OrientationMode = OrientationMode.AUTO,
+    ) -> int:
+        resolved = Path(src).resolve()
+        pages: list[Image.Image] = []
+        base_w, base_h = _PAPER_PIXELS_300DPI[paper_size]
+
+        try:
+            with Image.open(resolved) as img:
+                for raw_frame in ImageSequence.Iterator(img):
+                    frame = ImageOps.exif_transpose(raw_frame)
+                    if frame.mode in ("RGBA", "LA") or (frame.mode == "P" and "transparency" in frame.info):
+                        rgba = frame.convert("RGBA")
+                        bg = Image.new("RGB", rgba.size, (255, 255, 255))
+                        bg.paste(rgba, mask=rgba.split()[3])
+                        rgb = bg
+                    else:
+                        rgb = frame.convert("RGB")
+
+                    if orientation == OrientationMode.LANDSCAPE:
+                        canvas_w, canvas_h = base_h, base_w
+                    elif orientation == OrientationMode.PORTRAIT:
+                        canvas_w, canvas_h = base_w, base_h
+                    else:
+                        if rgb.width > rgb.height:
+                            canvas_w, canvas_h = base_h, base_w
+                        else:
+                            canvas_w, canvas_h = base_w, base_h
+
+                    max_w = canvas_w - 2 * _IMAGE_MARGIN_PX
+                    max_h = canvas_h - 2 * _IMAGE_MARGIN_PX
+                    scale = min(max_w / max(1, rgb.width), max_h / max(1, rgb.height))
+                    new_w = max(1, int(round(rgb.width * scale)))
+                    new_h = max(1, int(round(rgb.height * scale)))
+                    resized = rgb.resize((new_w, new_h), Image.Resampling.LANCZOS)
+
+                    canvas = Image.new("RGB", (canvas_w, canvas_h), (255, 255, 255))
+                    offset_x = (canvas_w - new_w) // 2
+                    offset_y = (canvas_h - new_h) // 2
+                    canvas.paste(resized, (offset_x, offset_y))
+                    pages.append(canvas)
+        except ConversionError:
+            raise
+        except Exception as exc:
+            raise ConversionError(f"Không thể đọc file ảnh '{resolved.name}': {exc}") from exc
+
+        if not pages:
+            raise ConversionError(f"File ảnh '{resolved.name}' không chứa dữ liệu trang.")
+
+        first, rest = pages[0], pages[1:]
+        first.save(
+            str(dest_pdf),
+            format="PDF",
+            resolution=300.0,
+            save_all=bool(rest),
+            append_images=rest,
+        )
+        return len(pages)
+
+    def convert(
+        self,
+        src: Path,
+        file_type: FileType,
+        options: ConversionOptions,
+        session: OfficeSession | None = None,
+    ) -> ConversionResult:
+        t0 = time.perf_counter()
+        resolved = Path(src).resolve()
+        if not resolved.is_file():
+            raise ConversionError(f"Không tìm thấy file: {resolved}")
+
+        if file_type == FileType.PDF:
+            pdf_path, page_count = self.convert_pdf_check(resolved)
+            elapsed = (time.perf_counter() - t0) * 1000.0
+            logger.debug("Kiểm tra PDF '%s': %d trang (%.1f ms)", resolved.name, page_count, elapsed)
+            return ConversionResult(resolved, pdf_path, page_count, from_cache=True, elapsed_ms=elapsed)
+
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        cache_path = self._compute_cache_path(resolved, file_type, options)
+        if cache_path.is_file() and cache_path.stat().st_size > 0:
+            try:
+                page_count = self._count_pdf_pages(cache_path)
+                elapsed = (time.perf_counter() - t0) * 1000.0
+                logger.debug("Dùng cache PDF cho '%s' (%d trang, %.1f ms)", resolved.name, page_count, elapsed)
+                return ConversionResult(resolved, cache_path, page_count, from_cache=True, elapsed_ms=elapsed)
+            except ConversionError:
+                cache_path.unlink(missing_ok=True)
+
+        fd, tmp_name = tempfile.mkstemp(prefix="conv_", suffix=".pdf", dir=str(self.cache_dir))
+        os.close(fd)
+        tmp_pdf = Path(tmp_name)
+        try:
+            if file_type == FileType.IMAGE:
+                page_count = self.convert_image_to_pdf(
+                    resolved,
+                    tmp_pdf,
+                    paper_size=options.image_paper_size,
+                    orientation=options.image_orientation,
+                )
+            elif file_type == FileType.EXCEL:
+                if session is not None:
+                    session.convert_excel_to_pdf(resolved, tmp_pdf, options)
+                else:
+                    with self.create_office_session() as own_session:
+                        own_session.convert_excel_to_pdf(resolved, tmp_pdf, options)
+                page_count = self._count_pdf_pages(tmp_pdf)
+            elif file_type == FileType.WORD:
+                if session is not None:
+                    session.convert_word_to_pdf(resolved, tmp_pdf)
+                else:
+                    with self.create_office_session() as own_session:
+                        own_session.convert_word_to_pdf(resolved, tmp_pdf)
+                page_count = self._count_pdf_pages(tmp_pdf)
+            else:
+                raise ConversionError(f"Định dạng chưa được hỗ trợ: {file_type}")
+
+            os.replace(tmp_pdf, cache_path)
+            elapsed = (time.perf_counter() - t0) * 1000.0
+            logger.info(
+                "Đã chuyển đổi '%s' -> PDF (%d trang, %.0f ms)",
+                resolved.name,
+                page_count,
+                elapsed,
+            )
+            return ConversionResult(resolved, cache_path, page_count, from_cache=False, elapsed_ms=elapsed)
+        except Exception:
+            tmp_pdf.unlink(missing_ok=True)
+            raise
+
+    def clear_cache(self) -> int:
+        removed = 0
+        if not self.cache_dir.is_dir():
+            return 0
+        for p in self.cache_dir.glob("*.pdf"):
+            try:
+                p.unlink()
+                removed += 1
+            except OSError:
+                pass
+        logger.info("Đã xóa %d file cache PDF.", removed)
+        return removed
