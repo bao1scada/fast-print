@@ -126,26 +126,29 @@ class PrintSettings:
     sort_mode: SortMode = SortMode.NATURAL_NAME
 
     def to_dict(self) -> dict[str, Any]:
+        def _v(val: Any) -> Any:
+            return val.value if hasattr(val, "value") else val
+
         return {
             "printer_name": self.printer_name,
-            "dispatch_mode": self.dispatch_mode.value,
-            "paper_size": self.paper_size.value,
+            "dispatch_mode": _v(self.dispatch_mode),
+            "paper_size": _v(self.paper_size),
             "copies": self.copies,
-            "duplex": self.duplex.value,
-            "orientation": self.orientation.value,
-            "scale": self.scale.value,
-            "color": self.color.value,
-            "page_range_mode": self.page_range_mode.value,
+            "duplex": _v(self.duplex),
+            "orientation": _v(self.orientation),
+            "scale": _v(self.scale),
+            "color": _v(self.color),
+            "page_range_mode": _v(self.page_range_mode),
             "page_range_custom": self.page_range_custom,
             "excel_auto_fit": self.excel_auto_fit,
-            "excel_sheet_mode": self.excel_sheet_mode.value,
+            "excel_sheet_mode": _v(self.excel_sheet_mode),
             "duplex_blank_padding": self.duplex_blank_padding,
             "page_warn_threshold": self.page_warn_threshold,
             "watch_folder_path": self.watch_folder_path,
             "watch_recursive": self.watch_recursive,
             "watch_debounce_seconds": self.watch_debounce_seconds,
             "last_browse_dir": self.last_browse_dir,
-            "sort_mode": self.sort_mode.value,
+            "sort_mode": _v(self.sort_mode),
         }
 
     @classmethod
