@@ -10,6 +10,7 @@ hiddenimports = [
     "PIL.Image",
     "PIL.ImageOps",
     "PIL.ImageSequence",
+    "PIL.ImageDraw",
     "PIL.ImageWin",
     "win32print",
     "win32ui",
@@ -21,8 +22,8 @@ hiddenimports = [
     "pywintypes",
 ]
 
-# Collect pypdfium2 + raw binary library (pdfium.dll on Windows)
-for pkg in ("pypdfium2", "pypdfium2_raw"):
+# Collect WebView2 + pythonnet + pystray + PDFium binaries/data
+for pkg in ("webview", "pythonnet", "clr_loader", "pystray", "pypdfium2", "pypdfium2_raw"):
     try:
         pkg_datas, pkg_bins, pkg_hidden = collect_all(pkg)
         datas += pkg_datas
@@ -30,6 +31,9 @@ for pkg in ("pypdfium2", "pypdfium2_raw"):
         hiddenimports += pkg_hidden
     except Exception:
         pass
+
+if os.path.isdir(os.path.join("fastprint", "web")):
+    datas.append((os.path.join("fastprint", "web"), os.path.join("fastprint", "web")))
 
 if os.path.isfile("HUONG_DAN_SU_DUNG.txt"):
     datas.append(("HUONG_DAN_SU_DUNG.txt", "."))
@@ -44,17 +48,9 @@ icon_file = os.path.join("assets", "app_icon.ico")
 icon_opt = icon_file if os.path.isfile(icon_file) else None
 
 excludes = [
-    "PySide6.QtWebEngineCore",
-    "PySide6.QtWebEngineWidgets",
-    "PySide6.QtWebEngineQuick",
-    "PySide6.Qt3DCore",
-    "PySide6.Qt3DRender",
-    "PySide6.QtMultimedia",
-    "PySide6.QtMultimediaWidgets",
-    "PySide6.QtQml",
-    "PySide6.QtQuick",
-    "PySide6.QtCharts",
-    "PySide6.QtSql",
+    "PySide6",
+    "PyQt5",
+    "PyQt6",
     "tkinter",
     "pytest",
 ]

@@ -321,3 +321,87 @@ def select_print_backend(paths: AppPaths | None = None, preferred: str = "auto")
 
     logger.warning("Không tìm thấy SumatraPDF.exe — tự động chuyển sang động cơ dự phòng Win32 GDI.")
     return Win32GDIBackend()
+
+
+def split_pdf_odd_even(src_pdf: Path, output_dir: Path, prefix: str = "mdup") -> tuple[Path, Path | None]:
+    """Tách file PDF thành trang lẻ (mặt 1) và trang chẵn (mặt 2, đảo ngược để lật giấy dễ dàng)."""
+    from pypdf import PdfReader, PdfWriter
+
+    reader = PdfReader(str(src_pdf))
+    if reader.is_encrypted:
+        reader.decrypt("")
+    total = len(reader.pages)
+    if total <= 0:
+        raise PrintEngineError(f"File PDF '{src_pdf.name}' không có trang nào.")
+
+    out_dir = Path(output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    odd_writer = PdfWriter()
+    even_pages = []
+    for idx in range(total):
+        page = reader.pages[idx]
+        if idx % 2 == 0:
+            odd_writer.add_page(page)
+        else:
+            even_pages.append(page)
+
+    odd_path = out_dir / f"{prefix}_odd.pdf"
+    with open(odd_path, "wb") as f:
+        odd_writer.write(f)
+
+    if not even_pages:
+        return odd_path, None
+
+    even_writer = PdfWriter()
+    for page in reversed(even_pages):
+        even_writer.add_page(page)
+    even_path = out_dir / f"{prefix}_even.pdf"
+    with open(even_path, "wb") as f:
+        even_writer.write(f)
+
+    return odd_path, even_path
+
+
+def print_subjob_manual_duplex(
+    backend: PrintBackend,
+    sub_job: PrintSubJob,
+    printer_name: str,
+    temp_dir: Path,
+    wait_for_flip: Callable[[str], bool],
+    timeout_sec: float = 300.0,
+) -> PrintJobResult:
+    """In 2 mặt thủ công: in mặt lẻ -> tạm dừng chờ người dùng lật giấy -> in mặt chẵn đảo ngược."""
+    from dataclasses import replace
+
+    odd_pdf, even_pdf = split_pdf_odd_even(sub_job.pdf_path, temp_dir, prefix=f"mdup_{sub_job.index:03d}")
+    simplex_hw = replace(sub_job.hardware, duplex=DuplexMode.SIMPLEX)
+    odd_job = replace(
+        sub_job,
+        pdf_path=odd_pdf,
+        hardware=simplex_hw,
+        label=f"{sub_job.label} (Mặt 1 - Lẻ)",
+    )
+    res1 = backend.print_subjob(odd_job, printer_name, timeout_sec=timeout_sec)
+
+    if even_pdf is None:
+        return res1
+
+    proceed = wait_for_flip(sub_job.label)
+    if not proceed:
+        raise PrintEngineError("Người dùng đã hủy in mặt 2 (Manual Duplex).")
+
+    even_job = replace(
+        sub_job,
+        pdf_path=even_pdf,
+        hardware=simplex_hw,
+        label=f"{sub_job.label} (Mặt 2 - Chẵn)",
+    )
+    res2 = backend.print_subjob(even_job, printer_name, timeout_sec=timeout_sec)
+    return PrintJobResult(
+        sub_job_index=sub_job.index,
+        engine_name=res2.engine_name,
+        success=res1.success and res2.success,
+        elapsed_ms=res1.elapsed_ms + res2.elapsed_ms,
+        command=res2.command,
+    )

@@ -1,0 +1,446 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>FastPrint — In Tài Liệu Hàng Loạt</title>
+  <link rel="stylesheet" href="css/tokens.css" />
+  <link rel="stylesheet" href="css/app.css" />
+</head>
+<body>
+  <div class="app" id="app">
+    <!-- Notice Bars -->
+    <div class="notice notice-error" id="error-bar" hidden>
+      <span class="notice-text" id="error-text"></span>
+      <button class="btn-icon" id="error-close" title="Đóng">
+        <svg class="btn-ico" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+      </button>
+    </div>
+
+    <div class="notice notice-warn" id="warn-bar" hidden>
+      <span class="notice-text" id="warn-text"></span>
+      <button class="btn-icon" id="warn-close" title="Đóng">
+        <svg class="btn-ico" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+      </button>
+    </div>
+
+    <div class="notice notice-lock" id="password-bar" hidden>
+      <span class="notice-text" id="password-bar-text"></span>
+      <button class="btn btn-small btn-primary" id="btn-password-enter">Nhập mật khẩu</button>
+    </div>
+
+    <div class="notice notice-warn" id="office-bar" hidden>
+      <span class="notice-text">Máy chưa phát hiện Microsoft Office — in file Excel/Word sẽ cần cài Microsoft Excel/Word. Các file PDF và Ảnh vẫn hoạt động bình thường.</span>
+      <button class="btn-icon" id="office-close" title="Đóng">
+        <svg class="btn-ico" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+      </button>
+    </div>
+
+    <!-- Main 2-Column Layout -->
+    <main class="main">
+      <!-- Left Control Rail -->
+      <aside class="rail">
+        <div class="brand-row">
+          <div class="brand-title">
+            <span class="brand-dot"></span>
+            <span>FastPrint</span>
+          </div>
+          <span class="brand-ver" id="app-version">v1.0.0</span>
+        </div>
+
+        <!-- Primary Add Tiles -->
+        <div class="tiles">
+          <button class="tile" id="btn-add-files">
+            <svg class="tile-ico" viewBox="0 0 24 24">
+              <path d="M5 3h8l6 6v12H5z"/><path d="M13 3v6h6"/><path d="M9 14h6M12 11v6"/>
+            </svg>
+            <span>+ Thêm file</span>
+          </button>
+          <button class="tile" id="btn-add-folder">
+            <svg class="tile-ico" viewBox="0 0 24 24">
+              <path d="M3 6h6l2 2.5h10V19H3z"/><path d="M12 12v5M9.5 14.5l2.5-2.5 2.5 2.5"/>
+            </svg>
+            <span>+ Thêm thư mục</span>
+          </button>
+        </div>
+
+        <!-- Printer Card -->
+        <div class="rail-card">
+          <span class="rail-label">Máy in đích</span>
+          <div class="rail-row">
+            <select class="select" id="printer-select" title="Chọn máy in"></select>
+            <button class="btn-icon framed" id="btn-refresh-printers" title="Làm mới danh sách máy in">
+              <svg class="btn-ico" viewBox="0 0 16 16">
+                <path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9"/><path d="M13.5 2.5v3h-3"/>
+              </svg>
+            </button>
+            <button class="btn-icon framed" id="btn-printer-props" title="Thuộc tính máy in (Windows Driver)">
+              <svg class="btn-ico" viewBox="0 0 16 16">
+                <path d="M2 5h7M12 5h2M2 11h2M7 11h7"/>
+                <circle cx="10.5" cy="5" r="1.6"/><circle cx="5.5" cy="11" r="1.6"/>
+              </svg>
+            </button>
+          </div>
+          <div class="printer-line">
+            <span class="printer-status" id="printer-status">
+              <span class="status-dot" id="printer-status-dot"></span>
+              <span id="printer-status-text">Đang tải...</span>
+            </span>
+            <button class="link-btn" id="btn-test-page">In trang thử</button>
+          </div>
+        </div>
+
+        <!-- Main Print / Stop Button -->
+        <div class="print-actions">
+          <button class="print-btn" id="btn-print" disabled>
+            <svg class="print-btn-ico" id="print-btn-ico" viewBox="0 0 24 24">
+              <path d="M7 9V3h10v6"/><path d="M4 9h16v8h-3v4H7v-4H4z"/><path d="M10 15h4"/>
+            </svg>
+            <span id="print-btn-title">BẮT ĐẦU IN</span>
+          </button>
+          <button class="btn btn-block" id="btn-pause" hidden>Tạm dừng</button>
+        </div>
+
+        <!-- Sheet Counter -->
+        <div class="counter">
+          <div class="counter-main" id="counter-main">0 tệp • 0 trang</div>
+          <div class="counter-sub" id="counter-sub">Chưa chọn tài liệu</div>
+        </div>
+
+        <!-- Live Progress -->
+        <div class="progress" id="progress-box" hidden>
+          <div class="progress-stage" id="progress-stage">Đang chuẩn bị...</div>
+          <div class="pbar"><div class="pbar-fill" id="progress-fill"></div></div>
+          <div class="progress-meta">
+            <span id="progress-count">0 / 0</span>
+            <span id="progress-pct">0%</span>
+          </div>
+        </div>
+
+        <!-- Sheet Preview Card -->
+        <div class="preview" id="preview-box" hidden>
+          <div class="preview-paper" id="preview-paper" title="Bấm để xem phóng to">
+            <img class="preview-img" id="preview-img" alt="Xem trước tờ giấy" hidden />
+            <div class="preview-note" id="preview-note" hidden></div>
+            <div class="preview-spin" id="preview-spin" hidden></div>
+          </div>
+          <div class="preview-bar">
+            <button class="preview-nav" id="preview-prev" title="Trang trước">&#8249;</button>
+            <span class="preview-of" id="preview-of">0 / 0</span>
+            <button class="preview-nav" id="preview-next" title="Trang sau">&#8250;</button>
+            <button class="btn-icon" id="preview-zoom" title="Phóng to xem trước">
+              <svg class="btn-ico" viewBox="0 0 24 24">
+                <path d="M4 9V4h5"/><path d="M20 15v5h-5"/><path d="M15 4h5v5"/><path d="M9 20H4v-5"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <!-- Rail Footer -->
+        <div class="rail-footer">
+          <button class="btn watch-btn" id="btn-watch">
+            <span>Watch Folder</span>
+            <span class="watch-pill" id="watch-pill">TẮT</span>
+          </button>
+          <button class="btn btn-block" id="btn-settings">
+            <svg class="btn-ico" viewBox="0 0 16 16">
+              <path d="M2 5h7M12 5h2M2 11h2M7 11h7"/>
+              <circle cx="10.5" cy="5" r="1.6"/><circle cx="5.5" cy="11" r="1.6"/>
+            </svg>
+            <span>Cài đặt</span>
+          </button>
+        </div>
+      </aside>
+
+      <!-- Right Queue Pane -->
+      <section class="queue-pane" id="queue-pane">
+        <!-- Toolbar -->
+        <div class="queue-toolbar">
+          <span class="queue-title">Hàng đợi in</span>
+          <span class="queue-count" id="queue-count">0 tệp</span>
+
+          <input class="input toolbar-search" id="search-input" type="search" placeholder="Tìm tên file..." />
+          <select class="select toolbar-select" id="filter-type">
+            <option value="">Tất cả loại</option>
+            <option value="pdf">PDF</option>
+            <option value="excel">Excel</option>
+            <option value="word">Word</option>
+            <option value="image">Ảnh</option>
+          </select>
+          <select class="select toolbar-select" id="sort-mode" title="Kiểu sắp xếp">
+            <option value="natural_name">Tên tự nhiên</option>
+            <option value="modified_desc">Ngày sửa mới</option>
+            <option value="folder">Theo thư mục</option>
+            <option value="manual">Thủ công</option>
+          </select>
+
+          <span class="spacer"></span>
+
+          <button class="btn-icon" id="btn-open-queue" title="Mở danh sách hàng đợi (.fpqueue.json)">
+            <svg class="btn-ico" viewBox="0 0 16 16"><path d="M2 4h4l1.4 1.6H14V13H2z"/><path d="M8 11V7M6 9l2-2 2 2"/></svg>
+          </button>
+          <button class="btn-icon" id="btn-save-queue" title="Lưu danh sách hàng đợi (.fpqueue.json)">
+            <svg class="btn-ico" viewBox="0 0 16 16"><path d="M3 2h8l2 2v10H3z"/><path d="M5.5 2v4h5V2M5.5 9h5v5h-5z"/></svg>
+          </button>
+          <button class="btn-icon" id="btn-clear-queue" title="Xóa toàn bộ hàng đợi">
+            <svg class="btn-ico" viewBox="0 0 16 16"><path d="M3 4h10M6.5 4V2.5h3V4M5 4l.7 9h4.6L11 4"/></svg>
+          </button>
+
+          <span class="toolbar-sep"></span>
+
+          <button class="btn-icon" id="btn-columns" title="Ẩn/hiện cột">
+            <svg class="btn-ico" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M10 5v14M15 5v14"/></svg>
+          </button>
+          <button class="btn-icon" id="btn-open-logs" title="Mở thư mục nhật ký (logs)">
+            <svg class="btn-ico" viewBox="0 0 16 16"><path d="M3 2.5h10v11H3z"/><path d="M5.5 6h5M5.5 8.5h5M5.5 11h3"/></svg>
+          </button>
+          <button class="btn-icon" id="btn-export-diag" title="Xuất gói chẩn đoán lỗi (ZIP)">
+            <svg class="btn-ico" viewBox="0 0 16 16"><path d="M8 2v8M5 7l3 3 3-3"/><path d="M3 11.5v2h10v-2"/></svg>
+          </button>
+          <button class="btn-icon" id="btn-guide" title="Hướng dẫn sử dụng">
+            <svg class="btn-ico" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><path d="M6.3 6.2a1.8 1.8 0 1 1 2.7 1.6c-.6.3-1 .7-1 1.4"/><circle cx="8" cy="11.6" r="0.5"/></svg>
+          </button>
+        </div>
+
+        <!-- Queue Table -->
+        <div class="queue-table-wrap" id="queue-table-wrap">
+          <div class="queue-head" id="queue-head"></div>
+          <div class="queue-scroll" id="queue-scroll">
+            <div id="queue-rows"></div>
+            <div class="empty" id="queue-empty">
+              <svg class="empty-ico" viewBox="0 0 64 64">
+                <path d="M16 40H10V24h44v16h-6"/>
+                <path d="M18 24V8h28v16"/>
+                <path d="M18 38h28v18H18z"/>
+                <path d="M24 44h16M24 50h11"/>
+              </svg>
+              <p class="empty-title">Kéo-thả file hoặc thư mục vào đây để bắt đầu</p>
+              <p class="empty-note">Hỗ trợ in hàng loạt PDF, Excel (.xlsx, .xls), Word (.docx, .doc) và Hình ảnh (.jpg, .png, .tif, .bmp). Tự bỏ qua file tạm Office (~$...).</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Scanning Overlay -->
+        <div class="scan-overlay" id="scan-overlay" hidden>
+          <div class="scan-card">
+            <div style="font-weight:700;font-size:14px;margin-bottom:4px;">Đang quét thư mục...</div>
+            <div id="scan-text" style="color:var(--text-secondary);">Đang đọc danh sách file</div>
+          </div>
+        </div>
+
+        <!-- Post-Print Report -->
+        <div class="report" id="report-panel" hidden>
+          <div class="report-head">
+            <h3 class="report-title" id="report-title">Báo cáo in</h3>
+            <button class="btn btn-small btn-primary" id="btn-retry-failed" hidden>In lại file lỗi</button>
+            <button class="btn-icon" id="report-close" title="Đóng báo cáo">
+              <svg class="btn-ico" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+            </button>
+          </div>
+          <div class="report-stats" id="report-stats"></div>
+          <div class="report-list" id="report-list"></div>
+        </div>
+
+        <!-- Collapsible Live Log Drawer -->
+        <div class="log-drawer collapsed" id="log-drawer">
+          <div class="log-head" id="log-toggle">
+            <span>Nhật ký hoạt động (Live Log)</span>
+            <span id="log-toggle-hint">Bấm để mở ▴</span>
+          </div>
+          <div class="log-body" id="log-body"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Drag & Drop Overlay -->
+  <div class="dropzone" id="dropzone" hidden>
+    <div class="dropzone-card">Thả file hoặc thư mục để thêm vào hàng đợi in</div>
+  </div>
+
+  <!-- Context Menu -->
+  <div class="ctxmenu" id="ctx-menu" hidden>
+    <button class="ctxitem" id="ctx-preview">Xem trước phóng to</button>
+    <button class="ctxitem" id="ctx-item-settings">Cấu hình riêng cho file</button>
+    <button class="ctxitem" id="ctx-open">Mở file gốc</button>
+    <button class="ctxitem" id="ctx-reveal">Mở thư mục chứa file</button>
+    <span class="ctxsep"></span>
+    <button class="ctxitem" id="ctx-move-up">Di chuyển lên</button>
+    <button class="ctxitem" id="ctx-move-down">Di chuyển xuống</button>
+    <span class="ctxsep"></span>
+    <button class="ctxitem" id="ctx-reset-status">Đặt lại trạng thái</button>
+    <button class="ctxitem" id="ctx-system-queue">Mở hàng đợi Windows</button>
+    <span class="ctxsep"></span>
+    <button class="ctxitem" id="ctx-remove-done">Xóa các file đã in xong</button>
+    <button class="ctxitem danger" id="ctx-remove">Xóa file này khỏi hàng đợi</button>
+  </div>
+
+  <!-- Column Visibility Menu -->
+  <div class="colmenu" id="col-menu" hidden>
+    <div class="colmenu-title">Hiển thị cột</div>
+    <div id="col-menu-list"></div>
+  </div>
+
+  <!-- Searchable Settings Modal -->
+  <div class="modal" id="settings-modal" hidden>
+    <div class="modal-card modal-settings">
+      <div class="modal-head">
+        <h2 class="modal-title">Cài đặt FastPrint</h2>
+        <span class="spacer"></span>
+        <input class="input settings-search" id="settings-search" type="search" placeholder="Tìm cài đặt trên mọi tab..." />
+        <button class="btn-icon" id="settings-close" title="Đóng">
+          <svg class="btn-ico" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
+      </div>
+      <div class="settings-main">
+        <nav class="settings-tabs" id="settings-tabs"></nav>
+        <div class="settings-body" id="settings-body"></div>
+      </div>
+      <div class="settings-foot">
+        <button class="link-btn" id="btn-export-settings">Xuất cấu hình</button>
+        <button class="link-btn" id="btn-import-settings">Nhập cấu hình</button>
+        <button class="link-btn link-danger" id="btn-reset-settings">Đặt lại mặc định</button>
+        <span class="spacer"></span>
+        <button class="btn btn-primary" id="settings-done">Lưu &amp; Đóng</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Per-File Settings Modal -->
+  <div class="modal" id="item-modal" hidden>
+    <div class="modal-card modal-wide">
+      <div style="display:flex;align-items:center;justify-content:space-between;">
+        <h2 class="modal-title">Cấu hình riêng cho file</h2>
+        <span class="modal-sub" id="item-modal-pos"></span>
+      </div>
+      <div id="item-modal-name" style="font-weight:600;color:var(--primary);word-break:break-all;"></div>
+      <div class="item-grid" id="item-modal-grid"></div>
+      <div class="modal-actions">
+        <button class="link-btn" id="item-btn-reset">Dùng cấu hình chung</button>
+        <span class="spacer"></span>
+        <button class="btn" id="item-btn-prev">Trước</button>
+        <button class="btn" id="item-btn-next">Sau</button>
+        <button class="btn btn-primary" id="item-btn-save">Áp dụng &amp; Đóng</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Full-Size Sheet Preview Modal -->
+  <div class="modal" id="preview-modal" hidden>
+    <div class="modal-card modal-preview">
+      <div class="modal-head">
+        <div style="min-width:0;flex:1;">
+          <h2 class="modal-title" id="preview-modal-title" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Xem trước</h2>
+          <div class="modal-sub" id="preview-modal-sub"></div>
+        </div>
+        <button class="btn-icon" id="preview-modal-close" title="Đóng">
+          <svg class="btn-ico" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
+      </div>
+      <div class="preview-stage" id="preview-stage">
+        <div class="preview-canvas-wrap" id="preview-canvas-wrap">
+          <img class="preview-big" id="preview-big" alt="Xem trước lớn" />
+        </div>
+      </div>
+      <div class="preview-foot">
+        <button class="btn btn-small" id="preview-big-prev">Trang trước</button>
+        <span id="preview-big-of" style="font-size:12px;font-weight:600;min-width:56px;text-align:center;">1 / 1</span>
+        <button class="btn btn-small" id="preview-big-next">Trang sau</button>
+        <span class="toolbar-sep"></span>
+        <button class="btn btn-small" id="preview-zoom-out" title="Thu nhỏ (Ctrl + -)">−</button>
+        <span class="zoom-readout" id="preview-zoom-pct">Vừa khung</span>
+        <button class="btn btn-small" id="preview-zoom-in" title="Phóng to (Ctrl + +)">+</button>
+        <button class="btn btn-small" id="preview-zoom-fit" title="Vừa khung hình (0)">Vừa khung</button>
+        <button class="btn btn-small" id="preview-zoom-100" title="Kích thước 100%">100%</button>
+        <span class="spacer"></span>
+        <span class="place-readout" id="place-readout" hidden></span>
+        <button class="btn btn-small" id="place-rotate" hidden>Xoay 90°</button>
+        <button class="btn btn-small" id="place-reset" hidden>Đặt lại ảnh</button>
+        <span class="preview-legend" id="preview-legend">Khung nét đứt = vùng in của máy in</span>
+        <button class="btn btn-primary btn-small" id="preview-modal-done">Đóng</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Watch Folder Modal -->
+  <div class="modal" id="watch-modal" hidden>
+    <div class="modal-card">
+      <h2 class="modal-title">Watch Folder — Tự động in khi thả file</h2>
+      <p class="modal-text">Phần mềm sẽ dùng cấu hình máy in hiện tại để tự in mọi file mới thả vào thư mục theo dõi. File in xong chuyển vào <b>Da_In\</b>, file lỗi chuyển vào <b>Loi\</b> kèm báo cáo lỗi.</p>
+      <div class="form-group">
+        <label>Thư mục theo dõi</label>
+        <div class="rail-row">
+          <input class="input" id="watch-dir-input" type="text" placeholder="Chọn thư mục..." />
+          <button class="btn" id="watch-pick-dir">Chọn...</button>
+        </div>
+      </div>
+      <label class="scheck">
+        <input type="checkbox" id="watch-recursive" />
+        <span>Quét cả các thư mục con bên trong</span>
+      </label>
+      <div class="form-group">
+        <label>Chờ file ổn định (giây)</label>
+        <input class="input" id="watch-debounce" type="number" step="0.5" min="0.5" max="60" value="2.5" style="width:120px;" />
+      </div>
+      <div class="modal-actions">
+        <button class="link-btn" id="watch-open-done">Mở Da_In</button>
+        <button class="link-btn" id="watch-open-err">Mở Loi</button>
+        <span class="spacer"></span>
+        <button class="btn" id="watch-close">Đóng</button>
+        <button class="btn btn-primary" id="watch-toggle-btn">Bắt đầu theo dõi</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- PDF Password Modal -->
+  <div class="modal" id="password-modal" hidden>
+    <div class="modal-card">
+      <h2 class="modal-title">Mở khóa file PDF được bảo vệ</h2>
+      <p class="modal-text" id="password-target">Mật khẩu chỉ được giữ trong bộ nhớ RAM và không bao giờ lưu ra đĩa hoặc ghi vào nhật ký.</p>
+      <input class="input" id="password-input" type="password" placeholder="Nhập mật khẩu PDF..." autocomplete="off" />
+      <label class="scheck">
+        <input type="checkbox" id="password-apply-all" checked />
+        <span>Áp dụng thử mật khẩu này cho tất cả file PDF đang bị khóa</span>
+      </label>
+      <p class="modal-error" id="password-error" hidden></p>
+      <div class="modal-actions">
+        <span class="spacer"></span>
+        <button class="btn" id="password-cancel">Hủy</button>
+        <button class="btn btn-primary" id="password-ok">Mở khóa</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Manual Duplex Modal -->
+  <div class="modal" id="duplex-modal" hidden>
+    <div class="modal-card">
+      <h2 class="modal-title">In 2 mặt thủ công — Lật xấp giấy</h2>
+      <p class="modal-text" id="duplex-text">Đã in xong mặt 1 (các trang lẻ). Vui lòng lấy xấp giấy ra, lật mặt và đặt lại vào khay giấy, sau đó bấm <b>Tiếp tục</b> để in mặt 2.</p>
+      <div class="modal-actions">
+        <span class="spacer"></span>
+        <button class="btn" id="duplex-cancel">Hủy in mặt 2</button>
+        <button class="btn btn-primary" id="duplex-continue">Tiếp tục in mặt 2</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Confirm Modal -->
+  <div class="modal" id="confirm-modal" hidden>
+    <div class="modal-card">
+      <h2 class="modal-title" id="confirm-title">Xác nhận</h2>
+      <p class="modal-text" id="confirm-text"></p>
+      <div class="modal-actions">
+        <span class="spacer"></span>
+        <button class="btn" id="confirm-cancel">Hủy</button>
+        <button class="btn btn-primary" id="confirm-ok">Đồng ý</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="js/bridge.js"></script>
+  <script src="js/settings.js"></script>
+  <script src="js/queue.js"></script>
+  <script src="js/preview.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

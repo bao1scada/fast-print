@@ -118,6 +118,7 @@ class PrintSettings:
     excel_auto_fit: bool = False
     excel_sheet_mode: ExcelSheetMode = ExcelSheetMode.ALL_VISIBLE
     duplex_blank_padding: bool = True
+    manual_duplex: bool = False
     page_warn_threshold: int = 100
     watch_folder_path: str = ""
     watch_recursive: bool = False
@@ -143,6 +144,7 @@ class PrintSettings:
             "excel_auto_fit": self.excel_auto_fit,
             "excel_sheet_mode": _v(self.excel_sheet_mode),
             "duplex_blank_padding": self.duplex_blank_padding,
+            "manual_duplex": self.manual_duplex,
             "page_warn_threshold": self.page_warn_threshold,
             "watch_folder_path": self.watch_folder_path,
             "watch_recursive": self.watch_recursive,
@@ -170,6 +172,7 @@ class PrintSettings:
             excel_auto_fit=bool(data.get("excel_auto_fit", defaults.excel_auto_fit)),
             excel_sheet_mode=_parse_enum(ExcelSheetMode, data.get("excel_sheet_mode"), defaults.excel_sheet_mode),
             duplex_blank_padding=bool(data.get("duplex_blank_padding", defaults.duplex_blank_padding)),
+            manual_duplex=bool(data.get("manual_duplex", defaults.manual_duplex)),
             page_warn_threshold=_parse_int(data.get("page_warn_threshold"), defaults.page_warn_threshold, 1, 99999),
             watch_folder_path=str(data.get("watch_folder_path", defaults.watch_folder_path) or ""),
             watch_recursive=bool(data.get("watch_recursive", defaults.watch_recursive)),
@@ -189,20 +192,31 @@ class FileOverride:
     color: ColorMode | None = None
     page_range_mode: PageRangeMode | None = None
     page_range_custom: str | None = None
+    # Tùy chỉnh bố cục ảnh trực tiếp trên tờ giấy (0 / 0.0 / 1.0 là mặc định trung tính)
+    image_rotation: int = 0
+    image_offset_x: float = 0.0
+    image_offset_y: float = 0.0
+    image_scale: float = 1.0
 
     def has_overrides(self) -> bool:
-        return any(
-            val is not None
-            for val in (
-                self.copies,
-                self.paper_size,
-                self.duplex,
-                self.orientation,
-                self.scale,
-                self.color,
-                self.page_range_mode,
-                self.page_range_custom,
+        return (
+            any(
+                val is not None
+                for val in (
+                    self.copies,
+                    self.paper_size,
+                    self.duplex,
+                    self.orientation,
+                    self.scale,
+                    self.color,
+                    self.page_range_mode,
+                    self.page_range_custom,
+                )
             )
+            or (int(self.image_rotation) % 360 != 0)
+            or (abs(float(self.image_offset_x)) > 1e-4)
+            or (abs(float(self.image_offset_y)) > 1e-4)
+            or (abs(float(self.image_scale) - 1.0) > 1e-4)
         )
 
     def summary_text(self) -> str:
@@ -236,6 +250,12 @@ class FileOverride:
                 parts.append("Tr. đầu")
             else:
                 parts.append(f"Tr. {self.page_range_custom or '?'}")
+        if int(self.image_rotation) % 360 != 0:
+            parts.append(f"Xoay {int(self.image_rotation) % 360}°")
+        if abs(float(self.image_offset_x)) > 1e-4 or abs(float(self.image_offset_y)) > 1e-4:
+            parts.append("Đã căn vị trí")
+        if abs(float(self.image_scale) - 1.0) > 1e-4:
+            parts.append(f"Tỷ lệ ảnh {int(round(self.image_scale * 100))}%")
         return ", ".join(parts)
 
     def reset(self) -> None:
@@ -247,6 +267,10 @@ class FileOverride:
         self.color = None
         self.page_range_mode = None
         self.page_range_custom = None
+        self.image_rotation = 0
+        self.image_offset_x = 0.0
+        self.image_offset_y = 0.0
+        self.image_scale = 1.0
 
 
 @dataclass(frozen=True)
@@ -300,6 +324,7 @@ class QueueItem:
     error_message: str = ""
     converted_pdf: Path | None = None
     source_page_count: int | None = None
+    password_required: bool = False  # Chỉ giữ ở runtime, không bao giờ lưu ra đĩa
     override: FileOverride = field(default_factory=FileOverride)
 
 

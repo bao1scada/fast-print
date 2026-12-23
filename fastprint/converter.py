@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from PIL import Image, ImageOps, ImageSequence
-from pypdf import PdfReader
+from pypdf import PdfReader, PdfWriter
 
 from fastprint.models import ExcelSheetMode, FileType, OrientationMode, PaperSize
 
@@ -39,19 +39,56 @@ class ConversionError(RuntimeError):
     """Lỗi khi kiểm tra hoặc chuyển đổi tài liệu sang PDF."""
 
 
+class PdfPasswordRequiredError(ConversionError):
+    """Lỗi khi file PDF được bảo vệ bằng mật khẩu và chưa có mật khẩu hợp lệ."""
+
+    def __init__(self, path: Path, message: str | None = None) -> None:
+        self.path = Path(path)
+        super().__init__(
+            message
+            or f"File PDF '{self.path.name}' có mật khẩu bảo vệ — bấm 'Nhập mật khẩu' để mở khóa."
+        )
+
+
+def is_office_available() -> bool:
+    """Kiểm tra nhanh Microsoft Excel/Word có được đăng ký COM trên Windows hay không."""
+    if not sys.platform.startswith("win"):
+        return False
+    try:
+        import winreg
+
+        for prog_id in ("Excel.Application", "Word.Application"):
+            try:
+                with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, prog_id):
+                    return True
+            except OSError:
+                continue
+        return False
+    except Exception:
+        return False
+
+
 @dataclass(frozen=True)
 class ConversionOptions:
     excel_auto_fit: bool = False
     excel_sheet_mode: ExcelSheetMode = ExcelSheetMode.ALL_VISIBLE
     image_paper_size: PaperSize = PaperSize.A4
     image_orientation: OrientationMode = OrientationMode.AUTO
+    image_rotation: int = 0
+    image_offset_x: float = 0.0
+    image_offset_y: float = 0.0
+    image_scale: float = 1.0
 
     def cache_key_suffix(self, file_type: FileType) -> str:
         """Chỉ đưa các tùy chọn liên quan tới loại file để tránh làm mất cache không cần thiết."""
         if file_type == FileType.EXCEL:
             return f"xl:fit={int(self.excel_auto_fit)}:sheet={self.excel_sheet_mode.value}"
         if file_type == FileType.IMAGE:
-            return f"img:paper={self.image_paper_size.value}:orient={self.image_orientation.value}"
+            rot = int(self.image_rotation) % 360
+            return (
+                f"img:paper={self.image_paper_size.value}:orient={self.image_orientation.value}"
+                f":rot={rot}:ox={self.image_offset_x:.3f}:oy={self.image_offset_y:.3f}:sc={self.image_scale:.3f}"
+            )
         if file_type == FileType.WORD:
             return "word:v1"
         return "pdf:v1"
@@ -363,15 +400,15 @@ class DocumentConverter:
         return self.cache_dir / f"{digest}.pdf"
 
     @staticmethod
-    def _count_pdf_pages(pdf_path: Path) -> int:
+    def _count_pdf_pages(pdf_path: Path, password: str | None = None) -> int:
         try:
             reader = PdfReader(str(pdf_path))
             if reader.is_encrypted:
                 ok = reader.decrypt("")
+                if not ok and password is not None:
+                    ok = reader.decrypt(password)
                 if not ok:
-                    raise ConversionError(
-                        f"File PDF '{pdf_path.name}' có mật khẩu bảo vệ — vui lòng gỡ mật khẩu trước khi in."
-                    )
+                    raise PdfPasswordRequiredError(pdf_path)
             count = len(reader.pages)
         except ConversionError:
             raise
@@ -381,12 +418,79 @@ class DocumentConverter:
             raise ConversionError(f"File PDF '{pdf_path.name}' không có trang nào.")
         return count
 
-    def convert_pdf_check(self, src: Path) -> tuple[Path, int]:
+    def _decrypt_pdf_to_cache(self, src: Path, password: str) -> tuple[Path, int]:
+        st = src.stat()
+        payload = f"{src.resolve()}|{st.st_mtime_ns}|{st.st_size}|pdf:unlocked"
+        digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
+        out_path = self.cache_dir / f"{digest}.pdf"
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+
+        reader = PdfReader(str(src))
+        if reader.is_encrypted:
+            ok = reader.decrypt(password)
+            if not ok:
+                raise PdfPasswordRequiredError(src, f"Mật khẩu không đúng cho '{src.name}'.")
+        count = len(reader.pages)
+        if count <= 0:
+            raise ConversionError(f"File PDF '{src.name}' không có trang nào.")
+
+        writer = PdfWriter()
+        for page in reader.pages:
+            writer.add_page(page)
+
+        fd, tmp_name = tempfile.mkstemp(prefix="dec_", suffix=".pdf", dir=str(self.cache_dir))
+        os.close(fd)
+        tmp_pdf = Path(tmp_name)
+        try:
+            with open(tmp_pdf, "wb") as f:
+                writer.write(f)
+            os.replace(tmp_pdf, out_path)
+        except Exception:
+            tmp_pdf.unlink(missing_ok=True)
+            raise
+        return out_path, count
+
+    def convert_pdf_check(
+        self,
+        src: Path,
+        password: str | None = None,
+        password_candidates: list[str] | None = None,
+    ) -> tuple[Path, int]:
         resolved = Path(src).resolve()
         if not resolved.is_file():
             raise ConversionError(f"Không tìm thấy file: {resolved}")
-        count = self._count_pdf_pages(resolved)
-        return resolved, count
+        try:
+            reader = PdfReader(str(resolved))
+            if not reader.is_encrypted:
+                count = len(reader.pages)
+                if count <= 0:
+                    raise ConversionError(f"File PDF '{resolved.name}' không có trang nào.")
+                return resolved, count
+            if reader.decrypt(""):
+                count = len(reader.pages)
+                if count <= 0:
+                    raise ConversionError(f"File PDF '{resolved.name}' không có trang nào.")
+                return resolved, count
+        except ConversionError:
+            raise
+        except Exception as exc:
+            raise ConversionError(f"File PDF '{resolved.name}' bị hỏng hoặc không đọc được: {exc}") from exc
+
+        candidates: list[str] = []
+        if password is not None:
+            candidates.append(password)
+        if password_candidates:
+            for c in password_candidates:
+                if c not in candidates:
+                    candidates.append(c)
+
+        for cand in candidates:
+            try:
+                return self._decrypt_pdf_to_cache(resolved, cand)
+            except PdfPasswordRequiredError:
+                continue
+
+        raise PdfPasswordRequiredError(resolved)
 
     def convert_image_to_pdf(
         self,
@@ -394,10 +498,15 @@ class DocumentConverter:
         dest_pdf: Path,
         paper_size: PaperSize = PaperSize.A4,
         orientation: OrientationMode = OrientationMode.AUTO,
+        image_rotation: int = 0,
+        image_offset_x: float = 0.0,
+        image_offset_y: float = 0.0,
+        image_scale: float = 1.0,
     ) -> int:
         resolved = Path(src).resolve()
         pages: list[Image.Image] = []
         base_w, base_h = _PAPER_PIXELS_300DPI[paper_size]
+        rot = int(image_rotation) % 360
 
         try:
             with Image.open(resolved) as img:
@@ -411,6 +520,9 @@ class DocumentConverter:
                     else:
                         rgb = frame.convert("RGB")
 
+                    if rot != 0:
+                        rgb = rgb.rotate(-rot, expand=True)
+
                     if orientation == OrientationMode.LANDSCAPE:
                         canvas_w, canvas_h = base_h, base_w
                     elif orientation == OrientationMode.PORTRAIT:
@@ -423,14 +535,17 @@ class DocumentConverter:
 
                     max_w = canvas_w - 2 * _IMAGE_MARGIN_PX
                     max_h = canvas_h - 2 * _IMAGE_MARGIN_PX
-                    scale = min(max_w / max(1, rgb.width), max_h / max(1, rgb.height))
+                    base_scale = min(max_w / max(1, rgb.width), max_h / max(1, rgb.height))
+                    scale = base_scale * max(0.2, min(3.0, float(image_scale)))
                     new_w = max(1, int(round(rgb.width * scale)))
                     new_h = max(1, int(round(rgb.height * scale)))
                     resized = rgb.resize((new_w, new_h), Image.Resampling.LANCZOS)
 
                     canvas = Image.new("RGB", (canvas_w, canvas_h), (255, 255, 255))
-                    offset_x = (canvas_w - new_w) // 2
-                    offset_y = (canvas_h - new_h) // 2
+                    off_px_x = int(round(float(image_offset_x) * max_w * 0.5))
+                    off_px_y = int(round(float(image_offset_y) * max_h * 0.5))
+                    offset_x = (canvas_w - new_w) // 2 + off_px_x
+                    offset_y = (canvas_h - new_h) // 2 + off_px_y
                     canvas.paste(resized, (offset_x, offset_y))
                     pages.append(canvas)
         except ConversionError:
@@ -457,6 +572,8 @@ class DocumentConverter:
         file_type: FileType,
         options: ConversionOptions,
         session: OfficeSession | None = None,
+        password: str | None = None,
+        password_candidates: list[str] | None = None,
     ) -> ConversionResult:
         t0 = time.perf_counter()
         resolved = Path(src).resolve()
@@ -464,10 +581,14 @@ class DocumentConverter:
             raise ConversionError(f"Không tìm thấy file: {resolved}")
 
         if file_type == FileType.PDF:
-            pdf_path, page_count = self.convert_pdf_check(resolved)
+            pdf_path, page_count = self.convert_pdf_check(
+                resolved,
+                password=password,
+                password_candidates=password_candidates,
+            )
             elapsed = (time.perf_counter() - t0) * 1000.0
             logger.debug("Kiểm tra PDF '%s': %d trang (%.1f ms)", resolved.name, page_count, elapsed)
-            return ConversionResult(resolved, pdf_path, page_count, from_cache=True, elapsed_ms=elapsed)
+            return ConversionResult(resolved, pdf_path, page_count, from_cache=(pdf_path == resolved), elapsed_ms=elapsed)
 
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         cache_path = self._compute_cache_path(resolved, file_type, options)
@@ -490,6 +611,10 @@ class DocumentConverter:
                     tmp_pdf,
                     paper_size=options.image_paper_size,
                     orientation=options.image_orientation,
+                    image_rotation=options.image_rotation,
+                    image_offset_x=options.image_offset_x,
+                    image_offset_y=options.image_offset_y,
+                    image_scale=options.image_scale,
                 )
             elif file_type == FileType.EXCEL:
                 if session is not None:

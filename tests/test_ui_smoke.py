@@ -1,167 +1,77 @@
 # -*- coding: utf-8 -*-
-import json
-import os
-import subprocess
-import sys
-import zipfile
+"""Smoke tests cho giao diện WebView2 và cầu nối FastPrintApi."""
+from __future__ import annotations
+
 from pathlib import Path
 
-import pytest
-from PySide6.QtWidgets import QApplication
+from PIL import Image
+from pypdf import PdfWriter
 
-from fastprint.models import ColorMode, DuplexMode, FileType, PaperSize
-from fastprint.paths import AppPaths
-from fastprint.print_engine import PrintJobResult
-from fastprint.printer_discovery import PrinterInfo
-from fastprint.settings import load_settings
-from tests.conftest import make_pdf
-
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from fastprint.paths import get_app_paths
+from fastprint.webui.bridge import FastPrintApi
+from fastprint.webui.window import locate_web_index
 
 
-class _StubBackend:
-    name = "StubBackend"
-
-    def __init__(self):
-        self.calls = []
-
-    def print_subjob(self, sub_job, printer_name: str, timeout_sec: float = 300.0) -> PrintJobResult:
-        self.calls.append((sub_job.label, printer_name, sub_job.total_pdf_pages))
-        return PrintJobResult(sub_job.index, self.name, True, 5.0)
+def _make_pdf(path: Path, pages: int = 2) -> Path:
+    w = PdfWriter()
+    for _ in range(pages):
+        w.add_blank_page(width=595, height=842)
+    with open(path, "wb") as f:
+        w.write(f)
+    return path
 
 
-@pytest.fixture(scope="module")
-def qapp():
-    app = QApplication.instance()
-    if app is None:
-        app = QApplication([])
-    return app
+def test_web_assets_exist():
+    paths = get_app_paths()
+    index = locate_web_index(paths)
+    assert index.is_file()
+    web_root = index.parent
+    for rel in (
+        "css/tokens.css",
+        "css/app.css",
+        "js/bridge.js",
+        "js/settings.js",
+        "js/queue.js",
+        "js/preview.js",
+        "js/app.js",
+    ):
+        assert (web_root / rel).is_file(), f"Thiếu asset {rel}"
 
 
-def _make_paths(tmp_path: Path) -> AppPaths:
-    data = tmp_path / "data"
-    logs = data / "logs"
-    cache = data / "cache"
-    for d in (data, logs, cache):
-        d.mkdir(parents=True, exist_ok=True)
-    return AppPaths(
-        app_dir=tmp_path,
-        bundle_dir=tmp_path,
-        data_dir=data,
-        logs_dir=logs,
-        cache_dir=cache,
-        settings_file=data / "settings.json",
-    )
+def test_api_queue_settings_preview_roundtrip(tmp_path: Path):
+    paths = get_app_paths(override_data_dir=tmp_path / "data")
+    api = FastPrintApi(paths=paths)
 
+    pdf = _make_pdf(tmp_path / "hop_dong_1.pdf", pages=3)
+    img_path = tmp_path / "scan_01.png"
+    Image.new("RGB", (300, 200), (220, 235, 255)).save(img_path)
 
-def test_main_window_queue_preview_override_and_diag_zip(qapp, tmp_path: Path, sample_png_rgba: Path):
-    from fastprint.ui.main_window import MainWindow
+    state = api.add_paths([str(pdf), str(img_path)], recursive=False)
+    assert state["total_items"] == 2
+    assert state["checked_count"] == 2
 
-    paths = _make_paths(tmp_path)
-    pdf_a = make_pdf(tmp_path / "TK_10.pdf", 3)
-    pdf_b = make_pdf(tmp_path / "TK_2.pdf", 1)
-    stub = _StubBackend()
+    # Settings update + reset
+    updated = api.update_settings({"copies": 3, "paper_size": "A5", "manual_duplex": True})
+    assert updated["copies"] == 3
+    assert updated["paper_size"] == "A5"
+    assert updated["manual_duplex"] is True
 
-    win = MainWindow(
-        paths=paths,
-        printer_lister=lambda: [PrinterInfo("Mock Printer LAN", is_default=True)],
-        backend_provider=lambda: stub,
-        enable_tray=False,
-    )
-    try:
-        win.add_paths([pdf_a, pdf_b, sample_png_rgba], recursive=False)
-        qapp.processEvents()
+    # Override + placement
+    pdf_item = next(x for x in state["items"] if x["file_type"] == "pdf")
+    img_item = next(x for x in state["items"] if x["file_type"] == "image")
+    st2 = api.update_item_override(pdf_item["id"], {"copies": 5, "color": "color"})
+    assert next(x for x in st2["items"] if x["id"] == pdf_item["id"])["effective_copies"] == 5
 
-        # Natural sort puts TK_2.pdf before TK_10.pdf
-        assert len(win.queue_items) == 3
-        assert win.queue_items[0].path.name == "TK_2.pdf"
-        assert win.queue_items[1].path.name == "TK_10.pdf"
+    api.update_image_placement(img_item["id"], {"rotation": 90, "offset_x": 0.1, "offset_y": -0.1, "scale": 1.1})
+    prev = api.get_sheet_preview(img_item["id"], page_index=1, max_px=300)
+    assert prev["data_url"].startswith("data:image/png;base64,")
+    assert prev["is_image"] is True
+    assert prev["placement"]["rotation"] == 90
 
-        # Filter by search text
-        win.queue_panel.search_edit.setText("tk_10")
-        qapp.processEvents()
-        assert win.queue_panel.table.rowCount() == 1
-        win.queue_panel.search_edit.clear()
-        qapp.processEvents()
-        assert win.queue_panel.table.rowCount() == 3
-
-        # Filter by FileType combo (verifies enum roundtrip through Qt UserRole)
-        idx_pdf = win.queue_panel.type_filter.findData(FileType.PDF.value)
-        win.queue_panel.type_filter.setCurrentIndex(idx_pdf)
-        qapp.processEvents()
-        assert win.queue_panel.table.rowCount() == 2
-        idx_img = win.queue_panel.type_filter.findData(FileType.IMAGE.value)
-        win.queue_panel.type_filter.setCurrentIndex(idx_img)
-        qapp.processEvents()
-        assert win.queue_panel.table.rowCount() == 1
-        win.queue_panel.type_filter.setCurrentIndex(0)
-        qapp.processEvents()
-        assert win.queue_panel.table.rowCount() == 3
-
-        # Select TK_10.pdf (3 pages) -> preview renders pixmap and page label
-        win.queue_panel.table.selectRow(1)
-        qapp.processEvents()
-        assert "1 / 3" in win.preview_panel.page_label.text()
-        assert win.preview_panel.image_label.pixmap() is not None
-        assert not win.preview_panel.image_label.pixmap().isNull()
-
-        # Apply per-file override (copies=3, paper=A5)
-        win.preview_panel.ov_copies_spin.setValue(3)
-        win.preview_panel.ov_paper_combo.setCurrentText("A5")
-        qapp.processEvents()
-        item_10 = win.queue_items[1]
-        assert item_10.override.copies == 3
-        assert item_10.override.paper_size == PaperSize.A5
-        assert "3 bản" in win.queue_panel.table.item(1, 6).text()
-
-        # Reset override clears badge
-        win.preview_panel.reset_override_btn.click()
-        qapp.processEvents()
-        assert item_10.override.has_overrides() is False
-
-        # SettingsPanel enum changes persist cleanly to settings.json
-        win.settings_panel.paper_combo.setCurrentIndex(
-            win.settings_panel.paper_combo.findData(PaperSize.A5.value)
-        )
-        win.settings_panel.duplex_combo.setCurrentIndex(
-            win.settings_panel.duplex_combo.findData(DuplexMode.DUPLEX_LONG.value)
-        )
-        win.settings_panel.color_combo.setCurrentIndex(
-            win.settings_panel.color_combo.findData(ColorMode.COLOR.value)
-        )
-        qapp.processEvents()
-        saved = load_settings(paths.settings_file)
-        assert saved.paper_size == PaperSize.A5
-        assert saved.duplex == DuplexMode.DUPLEX_LONG
-        assert saved.color == ColorMode.COLOR
-
-        # Export diagnostic ZIP
-        zip_path = tmp_path / "debug_bundle.zip"
-        win.export_diagnostics_to(zip_path)
-        assert zip_path.is_file()
-        with zipfile.ZipFile(zip_path, "r") as zf:
-            assert "environment_info.json" in zf.namelist()
-    finally:
-        win.force_close()
-
-
-def test_main_self_test_cli():
-    repo_root = Path(__file__).resolve().parent.parent
-    env = dict(os.environ)
-    env["QT_QPA_PLATFORM"] = "offscreen"
-    proc = subprocess.run(
-        [sys.executable, str(repo_root / "main.py"), "--self-test"],
-        cwd=str(repo_root),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        env=env,
-        timeout=30,
-    )
-    assert proc.returncode == 0, f"stderr={proc.stderr}\nstdout={proc.stdout}"
-    lines = proc.stdout.strip().splitlines()
-    assert lines, f"Empty stdout from --self-test; stderr={proc.stderr}"
-    report = json.loads(lines[-1])
-    assert report["ok"] is True
-    assert report["errors"] == []
+    # Save / load queue
+    qfile = tmp_path / "queue.fpqueue.json"
+    api.save_queue_to_file(qfile)
+    api.clear_queue()
+    assert api.get_state()["total_items"] == 0
+    reloaded = api.load_queue_from_file(qfile)
+    assert reloaded["total_items"] == 2

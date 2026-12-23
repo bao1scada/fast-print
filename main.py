@@ -1,22 +1,22 @@
 # -*- coding: utf-8 -*-
-"""Điểm khởi chạy chính của FastPrint — In Tài Liệu Nhanh."""
+"""Điểm khởi chạy chính của FastPrint — In Tài Liệu Nhanh (WebView2 Edition)."""
 from __future__ import annotations
 
 import json
 import sys
 
 from fastprint import APP_NAME, __version__
-from fastprint.logging_setup import install_crash_hooks, log_environment_snapshot, setup_logging
+from fastprint.logging_setup import setup_logging
 from fastprint.paths import get_app_paths, locate_sumatra_pdf, locate_user_guide
 
 
 def run_self_test() -> int:
-    """Chế độ kiểm tra nhanh (dùng trong CI Windows sau khi đóng gói .exe)."""
+    """Chế độ kiểm tra nhanh (dùng trong CI và sau khi đóng gói .exe)."""
     errors: list[str] = []
     paths = get_app_paths()
     log_file = setup_logging(paths.logs_dir)
 
-    for mod_name in ("pypdf", "pypdfium2", "PIL", "PySide6.QtWidgets"):
+    for mod_name in ("pypdf", "pypdfium2", "PIL", "webview", "pystray"):
         try:
             __import__(mod_name)
         except Exception as exc:
@@ -29,14 +29,24 @@ def run_self_test() -> int:
             except Exception as exc:
                 errors.append(f"import {win_mod}: {exc}")
 
+    try:
+        from fastprint.webui.window import locate_web_index
+
+        web_index = locate_web_index(paths)
+    except Exception as exc:
+        web_index = None
+        errors.append(f"web_index: {exc}")
+
     sumatra = locate_sumatra_pdf(paths)
     guide = locate_user_guide(paths)
     report = {
         "app": APP_NAME,
         "version": __version__,
+        "ui_engine": "WebView2",
         "platform": sys.platform,
         "frozen": bool(getattr(sys, "frozen", False)),
         "log_file": str(log_file),
+        "web_index": str(web_index) if web_index else None,
         "sumatra_pdf": str(sumatra) if sumatra else None,
         "user_guide": str(guide) if guide else None,
         "errors": errors,
@@ -61,30 +71,9 @@ def main() -> int:
     if "--self-test" in sys.argv[1:]:
         return run_self_test()
 
-    from PySide6.QtWidgets import QApplication
+    from fastprint.webui.window import run_app
 
-    from fastprint.printer_discovery import get_default_printer_name, list_printers
-    from fastprint.ui.main_window import MainWindow
-
-    paths = get_app_paths()
-    setup_logging(paths.logs_dir)
-    install_crash_hooks(paths.logs_dir)
-
-    app = QApplication(sys.argv)
-    app.setApplicationName(APP_NAME)
-    app.setApplicationVersion(__version__)
-    app.setQuitOnLastWindowClosed(False)
-
-    window = MainWindow(paths=paths, configure_logging=True)
-    printers = list_printers()
-    log_environment_snapshot(
-        paths,
-        printers=[p.name for p in printers],
-        default_printer=get_default_printer_name(),
-    )
-    window.show()
-    exit_code = app.exec()
-    return int(exit_code)
+    return int(run_app(paths=get_app_paths()))
 
 
 if __name__ == "__main__":

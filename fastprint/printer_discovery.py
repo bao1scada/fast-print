@@ -1,12 +1,31 @@
 # -*- coding: utf-8 -*-
-"""Dò tìm danh sách máy in và máy in mặc định trên Windows."""
+"""Dò tìm danh sách máy in, trạng thái, lề in và hộp thoại Windows gốc."""
 from __future__ import annotations
 
 import logging
+import subprocess
 import sys
 from dataclasses import dataclass
 
 logger = logging.getLogger("fastprint.printers")
+
+_DEFAULT_MARGINS_MM: dict[str, float] = {
+    "left": 4.2,
+    "right": 4.2,
+    "top": 4.2,
+    "bottom": 4.2,
+}
+
+# Win32 PRINTER_STATUS_* bitmask constants (works without pywin32 installed)
+_PRINTER_STATUS_PAUSED = 0x00000001
+_PRINTER_STATUS_ERROR = 0x00000002
+_PRINTER_STATUS_PAPER_JAM = 0x00000008
+_PRINTER_STATUS_PAPER_OUT = 0x00000010
+_PRINTER_STATUS_OFFLINE = 0x00000080
+_PRINTER_STATUS_IO_ACTIVE = 0x00000100
+_PRINTER_STATUS_BUSY = 0x00000200
+_PRINTER_STATUS_PRINTING = 0x00000400
+_PRINTER_STATUS_USER_INTERVENTION = 0x00100000
 
 
 @dataclass(frozen=True)
@@ -16,6 +35,132 @@ class PrinterInfo:
     port: str = ""
     driver: str = ""
     status: int = 0
+
+    @property
+    def status_text(self) -> str:
+        return format_printer_status(self.status)
+
+
+def format_printer_status(status_bits: int) -> str:
+    """Chuyển bitmask trạng thái Windows PRINTER_STATUS_* sang nhãn tiếng Việt."""
+    bits = int(status_bits or 0)
+    if bits == 0:
+        return "Sẵn sàng"
+    if bits & _PRINTER_STATUS_PAPER_JAM:
+        return "Kẹt giấy"
+    if bits & _PRINTER_STATUS_PAPER_OUT:
+        return "Hết giấy"
+    if bits & _PRINTER_STATUS_OFFLINE:
+        return "Ngoại tuyến"
+    if bits & _PRINTER_STATUS_ERROR:
+        return "Lỗi"
+    if bits & _PRINTER_STATUS_USER_INTERVENTION:
+        return "Cần kiểm tra"
+    if bits & _PRINTER_STATUS_PAUSED:
+        return "Tạm dừng"
+    if bits & (_PRINTER_STATUS_PRINTING | _PRINTER_STATUS_BUSY | _PRINTER_STATUS_IO_ACTIVE):
+        return "Đang in"
+    return "Sẵn sàng"
+
+
+def _launch_printui(flag: str, printer_name: str) -> bool:
+    if not sys.platform.startswith("win") or not printer_name:
+        return False
+    try:
+        subprocess.Popen(
+            ["rundll32", "printui.dll,PrintUIEntry", flag, "/n", printer_name],
+            shell=False,
+        )
+        return True
+    except Exception as exc:
+        logger.warning("Không mở được hộp thoại máy in (%s, '%s'): %s", flag, printer_name, exc)
+        return False
+
+
+def open_printer_properties(printer_name: str) -> bool:
+    """Mở hộp thoại Printing Preferences gốc của driver máy in Windows."""
+    return _launch_printui("/e", printer_name)
+
+
+def open_system_print_queue(printer_name: str) -> bool:
+    """Mở cửa sổ hàng đợi in hệ thống Windows (Print Queue)."""
+    return _launch_printui("/o", printer_name)
+
+
+def print_test_page(printer_name: str) -> bool:
+    """Gửi lệnh in trang thử (Test Page) của Windows."""
+    return _launch_printui("/k", printer_name)
+
+
+_margins_cache: dict[str, dict[str, float]] = {}
+
+
+def get_printer_margins_mm(printer_name: str) -> dict[str, float]:
+    """Đọc lề vật lý không in được (mm) của máy in qua Win32 GetDeviceCaps, có giá trị dự phòng."""
+    if not sys.platform.startswith("win") or not printer_name:
+        return dict(_DEFAULT_MARGINS_MM)
+    if printer_name in _margins_cache:
+        return dict(_margins_cache[printer_name])
+    hdc = None
+    com_inited = False
+    try:
+        import pythoncom
+        import win32con
+        import win32gui
+        import win32ui
+
+        try:
+            pythoncom.CoInitialize()
+            com_inited = True
+        except Exception:
+            pass
+
+        raw_hdc = win32gui.CreateDC("WINSPOOL", printer_name, None)
+        hdc = win32ui.CreateDCFromHandle(raw_hdc)
+
+        dpi_x = max(1, hdc.GetDeviceCaps(win32con.LOGPIXELSX))
+        dpi_y = max(1, hdc.GetDeviceCaps(win32con.LOGPIXELSY))
+        phys_w = hdc.GetDeviceCaps(win32con.PHYSICALWIDTH)
+        phys_h = hdc.GetDeviceCaps(win32con.PHYSICALHEIGHT)
+        off_x = hdc.GetDeviceCaps(win32con.PHYSICALOFFSETX)
+        off_y = hdc.GetDeviceCaps(win32con.PHYSICALOFFSETY)
+        horz_res = hdc.GetDeviceCaps(win32con.HORZRES)
+        vert_res = hdc.GetDeviceCaps(win32con.VERTRES)
+
+        if phys_w <= 0 or phys_h <= 0 or horz_res <= 0 or vert_res <= 0:
+            return dict(_DEFAULT_MARGINS_MM)
+
+        px_to_mm_x = 25.4 / dpi_x
+        px_to_mm_y = 25.4 / dpi_y
+        left = max(0.0, off_x * px_to_mm_x)
+        top = max(0.0, off_y * px_to_mm_y)
+        right = max(0.0, (phys_w - off_x - horz_res) * px_to_mm_x)
+        bottom = max(0.0, (phys_h - off_y - vert_res) * px_to_mm_y)
+
+        margins = {
+            "left": round(min(left, 25.0), 1),
+            "right": round(min(right, 25.0), 1),
+            "top": round(min(top, 25.0), 1),
+            "bottom": round(min(bottom, 25.0), 1),
+        }
+        _margins_cache[printer_name] = margins
+        return dict(margins)
+    except Exception as exc:
+        logger.debug("Không đọc được lề máy in '%s', dùng mặc định: %s", printer_name, exc)
+        return dict(_DEFAULT_MARGINS_MM)
+    finally:
+        if hdc is not None:
+            try:
+                hdc.DeleteDC()
+            except Exception:
+                pass
+        if com_inited:
+            try:
+                import pythoncom
+
+                pythoncom.CoUninitialize()
+            except Exception:
+                pass
 
 
 def get_default_printer_name() -> str:
