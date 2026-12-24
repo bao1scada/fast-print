@@ -28,6 +28,7 @@
   let ctxItemId = null;
   let modalItemId = null;
   let allItems = [];
+  let rowById = new Map();
   let selectedId = null;
   let callbacks = {};
 
@@ -69,6 +70,20 @@
     });
   }
 
+  function applyStatusCell(cell, it) {
+    cell.className = "qcol qcol-status";
+    cell.removeAttribute("title");
+    if (it.password_required) {
+      cell.textContent = "Cần mật khẩu";
+      cell.classList.add("st-lock");
+    } else {
+      const [txt, cls] = STATUS_LABELS[it.status] || [it.status, "st-pending"];
+      cell.textContent = txt;
+      cell.classList.add(cls);
+      if (it.error_message) cell.title = it.error_message;
+    }
+  }
+
   function render(items, currentSelectedId) {
     allItems = items || [];
     selectedId = currentSelectedId;
@@ -77,6 +92,7 @@
     const rowsEl = document.getElementById("queue-rows");
     const emptyEl = document.getElementById("queue-empty");
     rowsEl.innerHTML = "";
+    rowById = new Map();
 
     if (allItems.length === 0) {
       emptyEl.hidden = false;
@@ -84,56 +100,12 @@
     }
     emptyEl.hidden = true;
 
+    const frag = document.createDocumentFragment();
     allItems.forEach((it) => {
       const row = document.createElement("div");
       row.className = "qrow" + (it.id === selectedId ? " selected" : "");
       row.dataset.id = it.id;
       row.draggable = true;
-
-      row.addEventListener("click", (e) => {
-        if (e.target.tagName === "INPUT") return;
-        callbacks.onSelect?.(it.id);
-      });
-      row.addEventListener("dblclick", () => callbacks.onOpenPreview?.(it.id));
-      row.addEventListener("contextmenu", (e) => {
-        e.preventDefault();
-        callbacks.onSelect?.(it.id);
-        openCtxMenu(e.clientX, e.clientY, it.id);
-      });
-
-      // Drag reorder
-      row.addEventListener("dragstart", (e) => {
-        dragItemId = it.id;
-        row.classList.add("dragging");
-        e.dataTransfer.effectAllowed = "move";
-        try { e.dataTransfer.setData("text/plain", it.id); } catch {}
-      });
-      row.addEventListener("dragend", () => {
-        dragItemId = null;
-        row.classList.remove("dragging");
-        rowsEl.querySelectorAll(".drop-above, .drop-below").forEach((el) => {
-          el.classList.remove("drop-above", "drop-below");
-        });
-      });
-      row.addEventListener("dragover", (e) => {
-        if (!dragItemId || dragItemId === it.id) return;
-        e.preventDefault();
-        const rect = row.getBoundingClientRect();
-        const above = e.clientY < rect.top + rect.height / 2;
-        row.classList.toggle("drop-above", above);
-        row.classList.toggle("drop-below", !above);
-      });
-      row.addEventListener("dragleave", () => {
-        row.classList.remove("drop-above", "drop-below");
-      });
-      row.addEventListener("drop", (e) => {
-        if (!dragItemId || dragItemId === it.id) return;
-        e.preventDefault();
-        const rect = row.getBoundingClientRect();
-        const above = e.clientY < rect.top + rect.height / 2;
-        row.classList.remove("drop-above", "drop-below");
-        callbacks.onReorder?.(dragItemId, it.id, above);
-      });
 
       COLUMNS.forEach((c) => {
         if (!visibleCols[c.id]) return;
@@ -144,7 +116,6 @@
           const chk = document.createElement("input");
           chk.type = "checkbox";
           chk.checked = Boolean(it.checked);
-          chk.addEventListener("change", () => callbacks.onToggleItem?.(it.id, chk.checked));
           cell.appendChild(chk);
         } else if (c.id === "name") {
           cell.textContent = it.name;
@@ -165,20 +136,44 @@
           cell.textContent = it.folder || "";
           cell.title = it.folder || "";
         } else if (c.id === "status") {
-          if (it.password_required) {
-            cell.textContent = "Cần mật khẩu";
-            cell.classList.add("st-lock");
-          } else {
-            const [txt, cls] = STATUS_LABELS[it.status] || [it.status, "st-pending"];
-            cell.textContent = txt;
-            cell.classList.add(cls);
-            if (it.error_message) cell.title = it.error_message;
-          }
+          applyStatusCell(cell, it);
         }
         row.appendChild(cell);
       });
 
-      rowsEl.appendChild(row);
+      rowById.set(it.id, row);
+      frag.appendChild(row);
+    });
+    rowsEl.appendChild(frag);
+  }
+
+  function patchItems(updates) {
+    if (!Array.isArray(updates) || updates.length === 0) return;
+    const itemById = new Map(allItems.map((it) => [it.id, it]));
+    updates.forEach((u) => {
+      if (!u || !u.id) return;
+      const it = itemById.get(u.id);
+      if (it) {
+        it.source_page_count = u.source_page_count;
+        it.password_required = u.password_required;
+        it.status = u.status;
+        it.error_message = u.error_message;
+      }
+      const row = rowById.get(u.id);
+      if (!row) return;
+      const pagesCell = row.querySelector(".qcol-pages");
+      if (pagesCell) {
+        pagesCell.textContent = u.source_page_count ? String(u.source_page_count) : "—";
+      }
+      const statusCell = row.querySelector(".qcol-status");
+      if (statusCell) {
+        applyStatusCell(statusCell, u);
+      }
+      const nameCell = row.querySelector(".qcol-name");
+      if (nameCell) {
+        const path = it ? it.path : (u.path || "");
+        nameCell.title = u.error_message ? `${path}\nLỗi: ${u.error_message}` : path;
+      }
     });
   }
 
@@ -330,6 +325,81 @@
     callbacks = cbs || {};
     loadColPrefs();
 
+    const rowsEl = document.getElementById("queue-rows");
+    rowsEl.addEventListener("click", (e) => {
+      if (e.target.tagName === "INPUT") return;
+      const row = e.target.closest(".qrow");
+      if (!row) return;
+      callbacks.onSelect?.(row.dataset.id);
+    });
+    rowsEl.addEventListener("dblclick", (e) => {
+      const row = e.target.closest(".qrow");
+      if (!row) return;
+      callbacks.onOpenPreview?.(row.dataset.id);
+    });
+    rowsEl.addEventListener("contextmenu", (e) => {
+      const row = e.target.closest(".qrow");
+      if (!row) return;
+      e.preventDefault();
+      const id = row.dataset.id;
+      callbacks.onSelect?.(id);
+      openCtxMenu(e.clientX, e.clientY, id);
+    });
+    rowsEl.addEventListener("change", (e) => {
+      const input = e.target;
+      if (input.tagName !== "INPUT" || input.type !== "checkbox") return;
+      const row = input.closest(".qrow");
+      if (!row) return;
+      callbacks.onToggleItem?.(row.dataset.id, input.checked);
+    });
+    rowsEl.addEventListener("dragstart", (e) => {
+      const row = e.target.closest(".qrow");
+      if (!row) return;
+      dragItemId = row.dataset.id;
+      row.classList.add("dragging");
+      e.dataTransfer.effectAllowed = "move";
+      try { e.dataTransfer.setData("text/plain", dragItemId); } catch {}
+    });
+    rowsEl.addEventListener("dragend", (e) => {
+      const row = e.target.closest(".qrow");
+      if (row) row.classList.remove("dragging");
+      dragItemId = null;
+      rowsEl.querySelectorAll(".drop-above, .drop-below").forEach((el) => {
+        el.classList.remove("drop-above", "drop-below");
+      });
+    });
+    rowsEl.addEventListener("dragover", (e) => {
+      const row = e.target.closest(".qrow");
+      if (!row) return;
+      const id = row.dataset.id;
+      if (!dragItemId || dragItemId === id) return;
+      e.preventDefault();
+      const rect = row.getBoundingClientRect();
+      const above = e.clientY < rect.top + rect.height / 2;
+      row.classList.toggle("drop-above", above);
+      row.classList.toggle("drop-below", !above);
+    });
+    rowsEl.addEventListener("dragleave", (e) => {
+      const row = e.target.closest(".qrow");
+      if (!row) return;
+      if (!e.relatedTarget || !row.contains(e.relatedTarget)) {
+        row.classList.remove("drop-above", "drop-below");
+      }
+    });
+    rowsEl.addEventListener("drop", (e) => {
+      const row = e.target.closest(".qrow");
+      if (!row) return;
+      const id = row.dataset.id;
+      if (!dragItemId || dragItemId === id) return;
+      e.preventDefault();
+      const rect = row.getBoundingClientRect();
+      const above = e.clientY < rect.top + rect.height / 2;
+      const srcId = dragItemId;
+      dragItemId = null;
+      row.classList.remove("drop-above", "drop-below");
+      callbacks.onReorder?.(srcId, id, above);
+    });
+
     document.addEventListener("click", (e) => {
       if (!e.target.closest("#ctx-menu") && !e.target.closest("#col-menu") && !e.target.closest("#btn-columns")) {
         closeMenus();
@@ -391,5 +461,5 @@
     });
   }
 
-  window.FPQueue = { init, render, openItemModal, closeMenus };
+  window.FPQueue = { init, render, patchItems, openItemModal, closeMenus };
 })();

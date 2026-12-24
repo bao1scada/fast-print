@@ -124,7 +124,7 @@ class PrintSettings:
     watch_recursive: bool = False
     watch_debounce_seconds: float = 2.5
     last_browse_dir: str = ""
-    sort_mode: SortMode = SortMode.NATURAL_NAME
+    sort_mode: SortMode = SortMode.MANUAL
 
     def to_dict(self) -> dict[str, Any]:
         def _v(val: Any) -> Any:

@@ -28,7 +28,7 @@ def test_defaults_match_spec():
     assert s.excel_sheet_mode == ExcelSheetMode.ALL_VISIBLE
     assert s.duplex_blank_padding is True
     assert s.page_warn_threshold == 100
-    assert s.sort_mode == SortMode.NATURAL_NAME
+    assert s.sort_mode == SortMode.MANUAL
 
 
 def test_settings_roundtrip_and_missing_file(tmp_path: Path):

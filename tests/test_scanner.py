@@ -78,3 +78,27 @@ def test_sort_and_filter_queue_items(tmp_path: Path):
 
     assert [i.path.name for i in filter_queue_items(items, search_text="tk_2")] == ["TK_2.pdf"]
     assert [i.path.name for i in filter_queue_items(items, file_type=FileType.EXCEL)] == ["BangKe.xlsx"]
+
+
+def test_scan_inputs_preserves_drag_order(tmp_path: Path):
+    z = tmp_path / "z.pdf"
+    a = tmp_path / "a.pdf"
+    m = tmp_path / "m.pdf"
+    for f in (z, a, m):
+        f.write_bytes(b"%PDF")
+
+    scanned = scan_inputs([z, a, m])
+    assert [p.name for p in scanned] == ["z.pdf", "a.pdf", "m.pdf"]
+
+
+def test_scan_inputs_mixed_folder_and_files_preserves_drop_order(tmp_path: Path):
+    folder_z = tmp_path / "folder_z"
+    folder_z.mkdir()
+    (folder_z / "f10.pdf").write_bytes(b"%PDF")
+    (folder_z / "f2.pdf").write_bytes(b"%PDF")
+
+    file_a = tmp_path / "file_a.pdf"
+    file_a.write_bytes(b"%PDF")
+
+    scanned = scan_inputs([folder_z, file_a])
+    assert [p.name for p in scanned] == ["f2.pdf", "f10.pdf", "file_a.pdf"]

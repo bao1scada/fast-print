@@ -82,13 +82,6 @@ def run_app(paths: AppPaths | None = None) -> int:
         window_getter=lambda: window_ref[0],
     )
 
-    printers = list_printers()
-    log_environment_snapshot(
-        resolved_paths,
-        printers=[p.name for p in printers],
-        default_printer=get_default_printer_name(),
-    )
-
     index_html = locate_web_index(resolved_paths)
     icon_path = None
     for cand in (resolved_paths.bundle_dir / "assets" / "app_icon.ico", resolved_paths.app_dir / "assets" / "app_icon.ico"):
@@ -106,6 +99,19 @@ def run_app(paths: AppPaths | None = None) -> int:
         background_color="#f3f5f9",
     )
     window_ref[0] = win
+
+    def _log_env_async() -> None:
+        try:
+            printers = list_printers()
+            log_environment_snapshot(
+                resolved_paths,
+                printers=[p.name for p in printers],
+                default_printer=get_default_printer_name(),
+            )
+        except Exception as exc:
+            logger.debug("Không ghi được thông tin môi trường nền: %s", exc)
+
+    threading.Thread(target=_log_env_async, daemon=True, name="FastPrint-EnvLog").start()
 
     def _bind_drop_events() -> None:
         try:
@@ -126,10 +132,6 @@ def run_app(paths: AppPaths | None = None) -> int:
                         name="FastPrint-Drop",
                     ).start()
 
-            def _on_dragover(_ev: Any) -> None:
-                pass
-
-            win.dom.document.events.dragover += DOMEventHandler(_on_dragover, prevent_default=True)
             win.dom.document.events.drop += DOMEventHandler(_on_drop, prevent_default=True)
             logger.debug("Đã gắn bộ bắt kéo-thả native WebView2 (pywebviewFullPath).")
         except Exception as exc:
@@ -164,6 +166,7 @@ def run_app(paths: AppPaths | None = None) -> int:
             def _quit_app(icon: Any, item: Any) -> None:
                 quitting.set()
                 api.stop_watch_folder()
+                api.shutdown()
                 try:
                     icon.stop()
                 except Exception:
@@ -195,6 +198,7 @@ def run_app(paths: AppPaths | None = None) -> int:
             return False  # Cancel close -> keep running in tray
         quitting.set()
         api.stop_watch_folder()
+        api.shutdown()
         if tray_holder[0] is not None:
             try:
                 tray_holder[0].stop()

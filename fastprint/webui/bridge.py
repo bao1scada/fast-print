@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 import uuid
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
@@ -140,6 +141,7 @@ class FastPrintApi:
         paths: AppPaths,
         emitter: Callable[[str, Any], None] | None = None,
         window_getter: Callable[[], Any] | None = None,
+        defer_startup_probe: bool = True,
     ) -> None:
         self._lock = threading.RLock()
         self.paths = paths
@@ -149,12 +151,19 @@ class FastPrintApi:
         self.settings: PrintSettings = load_settings(paths.settings_file)
         self.converter = DocumentConverter(paths.cache_dir)
         self.password_store = PasswordStore()
-        self.office_available: bool = is_office_available()
+        # Default True so the UI does not flash an "Office missing" banner before the background check completes.
+        self.office_available: bool = True
 
         self._printers: list[PrinterInfo] = []
         self._items: list[QueueItem] = []
         self._search_text: str = ""
         self._filter_type: str = ""
+
+        # Background PDF metadata probe executor
+        self._probe_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="FastPrint-Probe")
+        self._probe_generation: int = 0
+        self._shutdown = False
+        self._init_done = threading.Event()
 
         # Print job state
         self._printing = False
@@ -172,11 +181,42 @@ class FastPrintApi:
         self._watch_stop = threading.Event()
         self._watch_active = False
 
-        # Initial printer scan
-        self.refresh_printers()
-        if not self.settings.printer_name and self._printers:
-            default_name = get_default_printer_name()
-            self.settings.printer_name = default_name or self._printers[0].name
+        # Initial printer & Office probe (deferred by default for instant window open)
+        if defer_startup_probe:
+            threading.Thread(
+                target=self._run_startup_probe,
+                daemon=True,
+                name="FastPrint-InitProbe",
+            ).start()
+        else:
+            self._run_startup_probe()
+
+    def _run_startup_probe(self) -> None:
+        try:
+            self.refresh_printers()
+            with self._lock:
+                need_default = bool(not self.settings.printer_name and self._printers)
+            default_name = get_default_printer_name() if need_default else ""
+            office_ok = is_office_available()
+            with self._lock:
+                if not self.settings.printer_name and self._printers:
+                    self.settings.printer_name = default_name or self._printers[0].name
+                self.office_available = office_ok
+        except Exception as exc:
+            logger.warning("Khởi tạo nền (máy in / Office) lỗi: %s", exc)
+        finally:
+            self._init_done.set()
+        if not self._shutdown:
+            self._emit_state()
+
+    def shutdown(self) -> None:
+        with self._lock:
+            self._shutdown = True
+            self._probe_generation += 1
+        try:
+            self._probe_executor.shutdown(wait=False, cancel_futures=True)
+        except Exception as exc:
+            logger.debug("Lỗi tắt bộ kiểm tra PDF nền: %s", exc)
 
     # ---------- Internal Helpers ----------
 
@@ -221,17 +261,23 @@ class FastPrintApi:
             "override": _override_to_dict(item.override),
         }
 
+    def _compute_totals_locked(self) -> tuple[int, int]:
+        known_pages = 0
+        locked_count = 0
+        for it in self._items:
+            if it.checked and it.source_page_count and it.source_page_count > 0:
+                eff = resolve_effective_config(self.settings, it.override)
+                known_pages += it.source_page_count * eff.copies
+            if it.password_required:
+                locked_count += 1
+        return known_pages, locked_count
+
     def _build_state(self) -> dict[str, Any]:
         with self._lock:
             ft = _parse_opt_enum(FileType, self._filter_type) if self._filter_type else None
             visible = filter_queue_items(self._items, self._search_text, ft)
             checked_items = [it for it in self._items if it.checked]
-            known_pages = 0
-            for it in checked_items:
-                if it.source_page_count and it.source_page_count > 0:
-                    eff = resolve_effective_config(self.settings, it.override)
-                    known_pages += it.source_page_count * eff.copies
-            locked_count = sum(1 for it in self._items if it.password_required)
+            known_pages, locked_count = self._compute_totals_locked()
             return {
                 "version": __version__,
                 "settings": self.settings.to_dict(),
@@ -321,9 +367,132 @@ class FastPrintApi:
 
     # ---------- Queue Operations ----------
 
+    def _probe_pdfs_async(self, pdf_targets: list[tuple[str, Path]], generation: int) -> None:
+        flush_window_s = 0.150
+        batch_limit = 10
+
+        def _probe_one(fpath: Path) -> tuple[Path | None, int | None, bool, FileStatus | None, str]:
+            try:
+                pdf_path, pages = self.converter.convert_pdf_check(
+                    fpath,
+                    password_candidates=self.password_store.get_candidates(fpath),
+                )
+                return pdf_path, pages, False, None, ""
+            except PdfPasswordRequiredError:
+                return None, None, True, None, "File PDF được bảo vệ bằng mật khẩu."
+            except Exception as exc:
+                return None, None, False, FileStatus.ERROR, str(exc)
+
+        future_to_id: dict[Future[tuple[Path | None, int | None, bool, FileStatus | None, str]], str] = {}
+        with self._lock:
+            if self._shutdown or generation != self._probe_generation:
+                return
+        for item_id, fpath in pdf_targets:
+            with self._lock:
+                if self._shutdown or generation != self._probe_generation:
+                    for fut in future_to_id:
+                        fut.cancel()
+                    return
+            try:
+                fut = self._probe_executor.submit(_probe_one, fpath)
+                future_to_id[fut] = item_id
+            except RuntimeError:
+                # Executor was shut down concurrently
+                return
+
+        pending: set[Future[tuple[Path | None, int | None, bool, FileStatus | None, str]]] = set(future_to_id.keys())
+        batch_ids: list[str] = []
+        batch_start: float | None = None
+
+        def _flush_batch() -> None:
+            nonlocal batch_ids, batch_start
+            if not batch_ids:
+                return
+            with self._lock:
+                if self._shutdown or generation != self._probe_generation:
+                    batch_ids = []
+                    batch_start = None
+                    return
+                # Read live fields at flush time so a concurrent print/unlock/remove never regresses.
+                patched_items: list[dict[str, Any]] = []
+                for iid in batch_ids:
+                    live = self._find_item(iid)
+                    if live is None:
+                        continue
+                    patched_items.append({
+                        "id": live.id,
+                        "source_page_count": live.source_page_count,
+                        "password_required": live.password_required,
+                        "status": live.status.value,
+                        "error_message": live.error_message,
+                    })
+                known_pages, locked_count = self._compute_totals_locked()
+            batch_ids = []
+            batch_start = None
+            if patched_items:
+                self._emit(
+                    "itemsPatched",
+                    {
+                        "items": patched_items,
+                        "known_pages": known_pages,
+                        "locked_count": locked_count,
+                    },
+                )
+
+        while pending:
+            with self._lock:
+                if self._shutdown or generation != self._probe_generation:
+                    for fut in pending:
+                        fut.cancel()
+                    return
+            if batch_start is not None:
+                timeout = max(0.0, flush_window_s - (time.monotonic() - batch_start))
+            else:
+                timeout = 0.2
+            done, pending = wait(pending, timeout=timeout, return_when=FIRST_COMPLETED)
+            for fut in done:
+                item_id = future_to_id[fut]
+                if fut.cancelled():
+                    continue
+                try:
+                    pdf_path, pages, pwd_required, err_status, err_msg = fut.result()
+                except Exception as exc:
+                    pdf_path, pages, pwd_required, err_status, err_msg = None, None, False, FileStatus.ERROR, str(exc)
+                with self._lock:
+                    if self._shutdown or generation != self._probe_generation:
+                        for rem in pending:
+                            rem.cancel()
+                        return
+                    live = self._find_item(item_id)
+                    if live is not None and live.converted_pdf is None and live.status == FileStatus.PENDING:
+                        if pdf_path is not None:
+                            live.converted_pdf = pdf_path
+                            live.source_page_count = pages
+                            live.password_required = False
+                            live.error_message = ""
+                        elif pwd_required:
+                            live.password_required = True
+                            live.error_message = err_msg
+                        elif err_status == FileStatus.ERROR:
+                            live.status = FileStatus.ERROR
+                            live.error_message = err_msg
+                        batch_ids.append(live.id)
+                        if batch_start is None:
+                            batch_start = time.monotonic()
+
+            if batch_ids and (
+                len(batch_ids) >= batch_limit
+                or not pending
+                or (batch_start is not None and (time.monotonic() - batch_start) >= flush_window_s)
+            ):
+                _flush_batch()
+
     def add_paths(self, raw_paths: list[str], recursive: bool = True) -> dict[str, Any]:
         if not raw_paths:
             return self._build_state()
+        pdf_targets: list[tuple[str, Path]] = []
+        generation = 0
+        should_probe = False
         self._emit("scanProgress", {"active": True, "text": "Đang quét danh sách file..."})
         try:
             with self._lock:
@@ -343,21 +512,9 @@ class FastPrintApi:
                     path=fpath,
                     file_type=ftype,
                 )
-                if ftype == FileType.PDF:
-                    try:
-                        pdf_path, pages = self.converter.convert_pdf_check(
-                            fpath,
-                            password_candidates=self.password_store.get_candidates(fpath),
-                        )
-                        item.converted_pdf = pdf_path
-                        item.source_page_count = pages
-                    except PdfPasswordRequiredError:
-                        item.password_required = True
-                        item.error_message = "File PDF được bảo vệ bằng mật khẩu."
-                    except Exception as exc:
-                        item.status = FileStatus.ERROR
-                        item.error_message = str(exc)
                 new_items.append(item)
+                if ftype == FileType.PDF:
+                    pdf_targets.append((item.id, fpath))
 
             with self._lock:
                 self._items.extend(new_items)
@@ -366,10 +523,20 @@ class FastPrintApi:
                 if found:
                     self.settings.last_browse_dir = str(found[0].parent)
                     save_settings(self.settings, self.paths.settings_file)
+                generation = self._probe_generation
+                should_probe = bool(pdf_targets and not self._shutdown)
             logger.info("Đã thêm %d file vào hàng đợi.", len(new_items))
         finally:
             self._emit("scanProgress", {"active": False})
-        return self._emit_state()
+        state = self._emit_state()
+        if should_probe:
+            threading.Thread(
+                target=self._probe_pdfs_async,
+                args=(pdf_targets, generation),
+                daemon=True,
+                name="FastPrint-ProbeBatch",
+            ).start()
+        return state
 
     def pick_files(self) -> dict[str, Any]:
         win = self._get_window()
@@ -482,6 +649,7 @@ class FastPrintApi:
 
     def clear_queue(self) -> dict[str, Any]:
         with self._lock:
+            self._probe_generation += 1
             self._items.clear()
         return self._build_state()
 

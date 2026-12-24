@@ -69,7 +69,7 @@ def scan_inputs(
     existing_paths: set[Path] | None = None,
     ignore_dir_names: set[str] | None = None,
 ) -> list[Path]:
-    """Mở rộng danh sách file/thư mục lẫn lộn, khử trùng và sắp xếp tự nhiên."""
+    """Mở rộng danh sách file/thư mục lẫn lộn, giữ nguyên thứ tự đầu vào (file trong thư mục được sắp xếp tự nhiên) và khử trùng."""
     seen: set[str] = {_norm_key(p) for p in (existing_paths or set())}
     ignored_dirs = {d.casefold() for d in (ignore_dir_names or set())}
     results: list[Path] = []
@@ -114,7 +114,6 @@ def scan_inputs(
         elif p.is_dir():
             _walk_dir(p)
 
-    results.sort(key=lambda p: natural_sort_key(str(p)))
     return results
 
 

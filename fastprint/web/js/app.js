@@ -147,7 +147,7 @@
       officeBar.hidden = true;
     }
 
-    document.getElementById("sort-mode").value = state.settings.sort_mode || "natural_name";
+    document.getElementById("sort-mode").value = state.settings.sort_mode || "manual";
   }
 
   function applyState(nextState) {
@@ -401,6 +401,12 @@
         document.getElementById("dropzone").hidden = false;
       }
     });
+    window.addEventListener("dragover", (e) => {
+      if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files")) {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "copy";
+      }
+    });
     window.addEventListener("dragleave", () => {
       dragDepth = Math.max(0, dragDepth - 1);
       if (dragDepth === 0) document.getElementById("dropzone").hidden = true;
@@ -412,6 +418,23 @@
 
     // Python push events
     window.FPBridge.on("state", applyState);
+    window.FPBridge.on("itemsPatched", (patch) => {
+      if (!patch || !Array.isArray(patch.items)) return;
+      const map = new Map(patch.items.map((x) => [x.id, x]));
+      state.items.forEach((it) => {
+        const u = map.get(it.id);
+        if (u) {
+          it.source_page_count = u.source_page_count;
+          it.password_required = u.password_required;
+          it.status = u.status;
+          it.error_message = u.error_message;
+        }
+      });
+      if (typeof patch.known_pages === "number") state.known_pages = patch.known_pages;
+      if (typeof patch.locked_count === "number") state.locked_count = patch.locked_count;
+      window.FPQueue.patchItems(patch.items);
+      updateCountersAndButtons();
+    });
     window.FPBridge.on("logLine", (d) => appendLog(d.level, d.message));
     window.FPBridge.on("progress", (p) => {
       document.getElementById("progress-box").hidden = false;
