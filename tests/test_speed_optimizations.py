@@ -51,6 +51,8 @@ def test_excel_print_communication_and_fast_export_kwargs(tmp_path: Path):
     export_kwargs: list[dict] = []
 
     class _FakeApp:
+        PrintCommunication = True
+
         def __setattr__(self, name, value):
             if name == "PrintCommunication":
                 comm_history.append(bool(value))
