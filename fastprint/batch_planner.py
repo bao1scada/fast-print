@@ -52,6 +52,29 @@ def _write_merged_run(
     duplex_blank_padding: bool,
 ) -> PrintSubJob:
     hw = entries[0].effective.hardware
+
+    # Zero-copy fast path: single full-page document that doesn't need inter-copy duplex blank padding
+    if len(entries) == 1:
+        entry = entries[0]
+        is_full_identity = entry.selected_pages == list(range(entry.total_source_pages))
+        needs_copy_padding = (
+            entry.effective.copies > 1
+            and hw.duplex != DuplexMode.SIMPLEX
+            and duplex_blank_padding
+            and (len(entry.selected_pages) % 2 == 1)
+        )
+        if is_full_identity and not needs_copy_padding:
+            return PrintSubJob(
+                index=subjob_index,
+                pdf_path=Path(entry.item.converted_pdf),
+                hardware=hw,
+                engine_copies=entry.effective.copies,
+                source_item_ids=[entry.item.id],
+                total_pdf_pages=len(entry.selected_pages),
+                blank_pages_added=0,
+                label=entry.item.path.name,
+            )
+
     writer = PdfWriter()
     blank_pages_added = 0
     total_pdf_pages = 0

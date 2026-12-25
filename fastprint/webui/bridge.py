@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import logging
 import os
+import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -28,6 +30,7 @@ from fastprint.converter import (
 from fastprint.logging_setup import export_diagnostic_bundle, get_recent_logs
 from fastprint.models import (
     ColorMode,
+    DispatchMode,
     DuplexMode,
     FileOverride,
     FileStatus,
@@ -36,6 +39,7 @@ from fastprint.models import (
     PageRangeMode,
     PaperSize,
     PrintSettings,
+    PrintSubJob,
     QueueItem,
     ScaleMode,
     SortMode,
@@ -119,6 +123,57 @@ def _apply_override_dict(ov: FileOverride, data: dict[str, Any]) -> None:
         ov.image_scale = max(0.2, min(3.0, float(data["image_scale"])))
 
 
+def _bounded_excel_page_to(mode: PageRangeMode, custom: str) -> int | None:
+    """Trả về trang tối đa cần Excel xuất PDF nếu khoảng trang có giới hạn trên rõ ràng."""
+    if mode == PageRangeMode.FIRST:
+        return 1
+    if mode != PageRangeMode.CUSTOM:
+        return None
+    raw = (custom or "").strip()
+    if not raw:
+        return None
+    max_page = 0
+    found = False
+    for part in raw.split(","):
+        tok = part.strip()
+        if not tok:
+            continue
+        m_single = re.fullmatch(r"(\d+)", tok)
+        if m_single:
+            p = int(m_single.group(1))
+            if p < 1:
+                return None
+            max_page = max(max_page, p)
+            found = True
+            continue
+        m_range = re.fullmatch(r"(\d+)\s*-\s*(\d+)", tok)
+        if m_range:
+            p1, p2 = int(m_range.group(1)), int(m_range.group(2))
+            if p1 < 1 or p2 < p1:
+                return None
+            max_page = max(max_page, p2)
+            found = True
+            continue
+        return None
+    return max_page if found and max_page >= 1 else None
+
+
+def _is_pdf_already_ready(it: QueueItem) -> bool:
+    """Kiểm tra file PDF đã được quét số trang hợp lệ sẵn để không phải đọc lại lúc bấm In."""
+    if (
+        it.file_type != FileType.PDF
+        or it.password_required
+        or it.converted_pdf is None
+        or not it.source_page_count
+        or it.source_page_count <= 0
+    ):
+        return False
+    try:
+        return it.path.is_file() and Path(it.converted_pdf).is_file()
+    except OSError:
+        return False
+
+
 def _open_path_with_shell(path: Path) -> bool:
     try:
         if sys.platform.startswith("win"):
@@ -169,6 +224,8 @@ class FastPrintApi:
         self._printing = False
         self._pause_event = threading.Event()
         self._cancel_event = threading.Event()
+        self._office_lock = threading.Lock()
+        self._active_office_session: Any = None
 
         # Interactive modal synchronization (Manual Duplex & Confirm)
         self._duplex_event = threading.Event()
@@ -229,11 +286,21 @@ class FastPrintApi:
     def _get_window(self) -> Any:
         return self._window_getter()
 
-    def _conv_options_for_item(self, item: QueueItem) -> ConversionOptions:
+    def _conv_options_for_item(self, item: QueueItem, for_print: bool = False) -> ConversionOptions:
         eff = resolve_effective_config(self.settings, item.override)
+        xl_from: int | None = None
+        xl_to: int | None = None
+        if for_print and item.file_type == FileType.EXCEL:
+            max_p = _bounded_excel_page_to(eff.page_range_mode, eff.page_range_custom)
+            if max_p is not None:
+                xl_from = 1
+                xl_to = max_p
         return ConversionOptions(
             excel_auto_fit=self.settings.excel_auto_fit,
             excel_sheet_mode=self.settings.excel_sheet_mode,
+            excel_fast_export=self.settings.excel_fast_export,
+            excel_page_from=xl_from,
+            excel_page_to=xl_to,
             image_paper_size=eff.hardware.paper_size,
             image_orientation=eff.hardware.orientation,
             image_rotation=item.override.image_rotation,
@@ -1008,6 +1075,13 @@ class FastPrintApi:
         self._cancel_event.set()
         self._duplex_result = False
         self._duplex_event.set()
+        with self._office_lock:
+            session = self._active_office_session
+        if session is not None and hasattr(session, "abort"):
+            try:
+                session.abort()
+            except Exception:
+                pass
 
     def toggle_pause(self) -> bool:
         if self._pause_event.is_set():
@@ -1043,53 +1117,343 @@ class FastPrintApi:
         total_pages = 0
         cancelled = False
         tmp_dir = Path(tempfile.mkdtemp(prefix="fp_batch_"))
+        last_emit_ts = 0.0
+        state_lock = self._lock
+
+        def _maybe_emit_state(force: bool = False) -> None:
+            nonlocal last_emit_ts
+            now = time.monotonic()
+            if force or (now - last_emit_ts) >= 0.15:
+                last_emit_ts = now
+                self._emit_state()
+
+        def _is_office_uncached(it: QueueItem, settings_obj: PrintSettings) -> bool:
+            if it.file_type not in (FileType.EXCEL, FileType.WORD):
+                return False
+            try:
+                opts = self._conv_options_for_item(it, for_print=True)
+                if it.file_type == FileType.EXCEL:
+                    opts = ConversionOptions(
+                        excel_auto_fit=settings_obj.excel_auto_fit,
+                        excel_sheet_mode=settings_obj.excel_sheet_mode,
+                        excel_fast_export=settings_obj.excel_fast_export,
+                        excel_page_from=opts.excel_page_from,
+                        excel_page_to=opts.excel_page_to,
+                        image_paper_size=opts.image_paper_size,
+                        image_orientation=opts.image_orientation,
+                        image_rotation=opts.image_rotation,
+                        image_offset_x=opts.image_offset_x,
+                        image_offset_y=opts.image_offset_y,
+                        image_scale=opts.image_scale,
+                    )
+                cache_path = self.converter._compute_cache_path(it.path, it.file_type, opts)
+                return not (cache_path.is_file() and cache_path.stat().st_size > 0)
+            except Exception:
+                return True
+
+        def _mark_item_error(it: QueueItem, exc: Exception) -> None:
+            if isinstance(exc, PdfPasswordRequiredError):
+                with state_lock:
+                    it.password_required = True
+                    it.status = FileStatus.ERROR
+                    it.error_message = str(exc)
+                    failed_report.append({"id": it.id, "name": it.path.name, "error": str(exc)})
+            else:
+                logger.exception("Pre-flight lỗi '%s': %s", it.path.name, exc)
+                with state_lock:
+                    it.status = FileStatus.ERROR
+                    it.error_message = str(exc)
+                    failed_report.append({"id": it.id, "name": it.path.name, "error": str(exc)})
 
         try:
             with self._lock:
                 targets = [it for it in self._items if it.checked]
                 settings = PrintSettings.from_dict(self.settings.to_dict())
 
-            # Phase 1: Pre-flight convert & page count
+            total_targets = len(targets)
+            use_pipeline = (
+                bool(settings.pipeline_print)
+                and not settings.manual_duplex
+                and total_targets > 1
+            )
+
+            # Upfront page warning if already-probed PDFs already exceed threshold (avoids printing before asking)
+            warned_large_batch = False
+            if use_pipeline:
+                known_ready_pages = 0
+                for it in targets:
+                    if _is_pdf_already_ready(it):
+                        eff = resolve_effective_config(settings, it.override)
+                        known_ready_pages += int(it.source_page_count or 0) * eff.copies
+                if known_ready_pages > settings.page_warn_threshold:
+                    ok = self._ask_confirm(
+                        "Xác nhận số lượng trang lớn",
+                        f"Lô in gồm ít nhất {known_ready_pages} trang từ các file PDF đã quét\n"
+                        f"Máy in: {settings.printer_name}\n\nBạn có chắc chắn muốn bắt đầu in?",
+                        "In ngay",
+                    )
+                    if not ok:
+                        cancelled = True
+                        return
+                    warned_large_batch = True
+
+            # Pre-submit parallel conversion for Images & unprobed PDFs
+            parallel_futures: dict[str, Future] = {}
+            max_workers = max(1, min(4, os.cpu_count() or 2))
+            non_office_jobs: list[tuple[QueueItem, ConversionOptions, list[str]]] = []
+            for it in targets:
+                if it.file_type == FileType.IMAGE or (it.file_type == FileType.PDF and not _is_pdf_already_ready(it)):
+                    opts = self._conv_options_for_item(it, for_print=True)
+                    pwds = self.password_store.get_candidates(it.path)
+                    non_office_jobs.append((it, opts, pwds))
+
             has_office = any(it.file_type in (FileType.EXCEL, FileType.WORD) for it in targets)
             office_ctx = self.converter.create_office_session() if has_office else None
+            pool: ThreadPoolExecutor | None = (
+                ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="FastPrint-Conv")
+                if non_office_jobs
+                else None
+            )
+
+            job_queue: queue.Queue[PrintSubJob | None] | None = None
+            consumer_thread: threading.Thread | None = None
+            jobs_enqueued = 0
+            jobs_completed = 0
+            jobs_count_lock = threading.Lock()
+
+            def _dispatch_subjob(backend: Any, sub_job: PrintSubJob, job_idx: int, total_jobs_hint: int) -> None:
+                nonlocal success_count
+                with self._lock:
+                    for sid in sub_job.source_item_ids:
+                        item = self._find_item(sid)
+                        if item:
+                            item.status = FileStatus.PRINTING
+                self._emit("progress", {"stage": f"Đang in ({job_idx}/{max(job_idx, total_jobs_hint)}): {sub_job.label}", "done": job_idx - 1, "total": max(job_idx, total_jobs_hint)})
+                _maybe_emit_state()
+                try:
+                    if settings.manual_duplex:
+                        def _wait_flip(label: str) -> bool:
+                            self._duplex_event.clear()
+                            self._duplex_result = False
+                            self._emit("manualDuplexPrompt", {"label": label})
+                            self._duplex_event.wait()
+                            return self._duplex_result and not self._cancel_event.is_set()
+
+                        print_subjob_manual_duplex(backend, sub_job, settings.printer_name, tmp_dir, _wait_flip)
+                    else:
+                        backend.print_subjob(sub_job, settings.printer_name)
+
+                    with self._lock:
+                        success_count += len(sub_job.source_item_ids)
+                        for sid in sub_job.source_item_ids:
+                            item = self._find_item(sid)
+                            if item:
+                                item.status = FileStatus.DONE
+                except Exception as exc:
+                    err = str(exc)
+                    logger.exception("Lỗi in sub-job '%s': %s", sub_job.label, err)
+                    with self._lock:
+                        for sid in sub_job.source_item_ids:
+                            item = self._find_item(sid)
+                            if item:
+                                item.status = FileStatus.ERROR
+                                item.error_message = err
+                                failed_report.append({"id": item.id, "name": item.path.name, "error": err})
+                self._emit("progress", {"stage": f"Đã gửi ({job_idx}/{max(job_idx, total_jobs_hint)}): {sub_job.label}", "done": job_idx, "total": max(job_idx, total_jobs_hint)})
+
             try:
+                if pool is not None:
+                    for it, opts, pwds in non_office_jobs:
+                        parallel_futures[it.id] = pool.submit(
+                            self.converter.convert,
+                            it.path,
+                            it.file_type,
+                            opts,
+                            None,
+                            None,
+                            pwds,
+                        )
+
                 session = office_ctx.__enter__() if office_ctx is not None else None
+                if session is not None:
+                    with self._office_lock:
+                        self._active_office_session = session
+
+                if use_pipeline:
+                    backend = select_print_backend(self.paths, preferred=settings.print_engine)
+                    job_queue = queue.Queue()
+
+                    def _consumer() -> None:
+                        nonlocal jobs_completed, cancelled
+                        assert job_queue is not None
+                        while True:
+                            sub_job = job_queue.get()
+                            if sub_job is None:
+                                job_queue.task_done()
+                                break
+                            if self._wait_if_paused():
+                                cancelled = True
+                                job_queue.task_done()
+                                continue
+                            with jobs_count_lock:
+                                jobs_completed += 1
+                                j_idx = jobs_completed
+                                j_total = jobs_enqueued
+                            _dispatch_subjob(backend, sub_job, j_idx, j_total)
+                            job_queue.task_done()
+
+                    consumer_thread = threading.Thread(target=_consumer, daemon=True, name="FastPrint-Dispatch")
+                    consumer_thread.start()
+
+                    pending_run: list[QueueItem] = []
+                    pending_pages = 0
+                    chunk_idx = 0
+
+                    def _flush_pending() -> bool:
+                        nonlocal pending_run, pending_pages, chunk_idx, total_pages, warned_large_batch, jobs_enqueued, cancelled
+                        if not pending_run:
+                            return True
+                        assert job_queue is not None
+                        chunk_dir = tmp_dir / f"chunk_{chunk_idx:03d}"
+                        chunk_idx += 1
+                        chunk_plan = build_batch_plan(pending_run, settings, chunk_dir)
+                        total_pages += chunk_plan.total_logical_pages
+                        if not warned_large_batch and total_pages > settings.page_warn_threshold:
+                            ok = self._ask_confirm(
+                                "Xác nhận số lượng trang lớn",
+                                f"Lô in đã vượt {total_pages} trang\n"
+                                f"Máy in: {settings.printer_name}\n\nBạn có chắc chắn muốn tiếp tục in?",
+                                "Tiếp tục in",
+                            )
+                            if not ok:
+                                cancelled = True
+                                return False
+                            warned_large_batch = True
+                        with jobs_count_lock:
+                            jobs_enqueued += len(chunk_plan.sub_jobs)
+                        for sj in chunk_plan.sub_jobs:
+                            job_queue.put(sj)
+                        pending_run = []
+                        pending_pages = 0
+                        return True
+
+                    for idx, it in enumerate(targets, start=1):
+                        if self._cancel_event.is_set():
+                            cancelled = True
+                            break
+
+                        if _is_pdf_already_ready(it):
+                            with state_lock:
+                                it.status = FileStatus.READY
+                                it.error_message = ""
+                            eff = resolve_effective_config(settings, it.override)
+                            pending_run.append(it)
+                            pending_pages += int(it.source_page_count or 0) * eff.copies
+                        else:
+                            with state_lock:
+                                it.status = FileStatus.CONVERTING
+                                it.error_message = ""
+                            self._emit("progress", {"stage": f"Đang chuẩn bị ({idx}/{total_targets}): {it.path.name}", "done": idx - 1, "total": total_targets})
+                            _maybe_emit_state()
+                            try:
+                                fut = parallel_futures.get(it.id)
+                                if fut is not None:
+                                    res = fut.result()
+                                else:
+                                    res = self.converter.convert(
+                                        it.path,
+                                        it.file_type,
+                                        self._conv_options_for_item(it, for_print=True),
+                                        session=session,
+                                        password_candidates=self.password_store.get_candidates(it.path),
+                                    )
+                                with state_lock:
+                                    it.converted_pdf = res.pdf_path
+                                    it.source_page_count = res.page_count
+                                    it.password_required = False
+                                    it.status = FileStatus.READY
+                                eff = resolve_effective_config(settings, it.override)
+                                pending_run.append(it)
+                                pending_pages += int(res.page_count or 0) * eff.copies
+                            except Exception as exc:
+                                _mark_item_error(it, exc)
+
+                        if self._cancel_event.is_set():
+                            cancelled = True
+                            break
+
+                        if pending_run:
+                            is_last = idx == total_targets
+                            should_flush = is_last or settings.dispatch_mode == DispatchMode.PER_FILE
+                            if not should_flush and idx < total_targets:
+                                next_it = targets[idx]
+                                cur_hw = resolve_effective_config(settings, pending_run[0].override).hardware
+                                next_hw = resolve_effective_config(settings, next_it.override).hardware
+                                if (
+                                    next_hw != cur_hw
+                                    or len(pending_run) >= 12
+                                    or pending_pages >= 25
+                                    or _is_office_uncached(next_it, settings)
+                                ):
+                                    should_flush = True
+                            if should_flush and not _flush_pending():
+                                break
+
+                    if not cancelled and pending_run:
+                        _flush_pending()
+
+                    # Close consumer cleanly before deleting tmp_dir
+                    if job_queue is not None:
+                        job_queue.put(None)
+                    if consumer_thread is not None:
+                        consumer_thread.join()
+                        consumer_thread = None
+                    return
+
+                # Classic 3-phase flow (when pipeline_print is off, manual_duplex is on, or single file)
                 for idx, it in enumerate(targets, start=1):
                     if self._cancel_event.is_set():
                         cancelled = True
                         break
-                    with self._lock:
+                    if _is_pdf_already_ready(it):
+                        with state_lock:
+                            it.status = FileStatus.READY
+                            it.error_message = ""
+                        ready_items.append(it)
+                        continue
+                    with state_lock:
                         it.status = FileStatus.CONVERTING
                         it.error_message = ""
-                    self._emit("progress", {"stage": f"Đang chuẩn bị ({idx}/{len(targets)}): {it.path.name}", "done": idx - 1, "total": len(targets)})
-                    self._emit_state()
+                    self._emit("progress", {"stage": f"Đang chuẩn bị ({idx}/{total_targets}): {it.path.name}", "done": idx - 1, "total": total_targets})
+                    _maybe_emit_state()
                     try:
-                        res = self.converter.convert(
-                            it.path,
-                            it.file_type,
-                            self._conv_options_for_item(it),
-                            session=session,
-                            password_candidates=self.password_store.get_candidates(it.path),
-                        )
-                        with self._lock:
+                        fut = parallel_futures.get(it.id)
+                        if fut is not None:
+                            res = fut.result()
+                        else:
+                            res = self.converter.convert(
+                                it.path,
+                                it.file_type,
+                                self._conv_options_for_item(it, for_print=True),
+                                session=session,
+                                password_candidates=self.password_store.get_candidates(it.path),
+                            )
+                        with state_lock:
                             it.converted_pdf = res.pdf_path
                             it.source_page_count = res.page_count
                             it.password_required = False
                             it.status = FileStatus.READY
                         ready_items.append(it)
-                    except PdfPasswordRequiredError as exc:
-                        with self._lock:
-                            it.password_required = True
-                            it.status = FileStatus.ERROR
-                            it.error_message = str(exc)
-                        failed_report.append({"id": it.id, "name": it.path.name, "error": str(exc)})
                     except Exception as exc:
-                        logger.exception("Pre-flight lỗi '%s': %s", it.path.name, exc)
-                        with self._lock:
-                            it.status = FileStatus.ERROR
-                            it.error_message = str(exc)
-                        failed_report.append({"id": it.id, "name": it.path.name, "error": str(exc)})
+                        _mark_item_error(it, exc)
             finally:
+                if job_queue is not None and consumer_thread is not None:
+                    job_queue.put(None)
+                    consumer_thread.join()
+                if pool is not None:
+                    pool.shutdown(wait=False, cancel_futures=True)
+                with self._office_lock:
+                    self._active_office_session = None
                 if office_ctx is not None:
                     office_ctx.__exit__(None, None, None)
 
@@ -1123,49 +1487,13 @@ class FastPrintApi:
                     return
 
             # Phase 3: Dispatch to Print Engine
-            backend = select_print_backend(self.paths)
+            backend = select_print_backend(self.paths, preferred=settings.print_engine)
             total_jobs = len(plan.sub_jobs)
             for idx, sub_job in enumerate(plan.sub_jobs, start=1):
                 if self._wait_if_paused():
                     cancelled = True
                     break
-                with self._lock:
-                    for sid in sub_job.source_item_ids:
-                        item = self._find_item(sid)
-                        if item:
-                            item.status = FileStatus.PRINTING
-                self._emit("progress", {"stage": f"Đang in ({idx}/{total_jobs}): {sub_job.label}", "done": idx - 1, "total": total_jobs})
-                self._emit_state()
-                try:
-                    if settings.manual_duplex:
-                        def _wait_flip(label: str) -> bool:
-                            self._duplex_event.clear()
-                            self._duplex_result = False
-                            self._emit("manualDuplexPrompt", {"label": label})
-                            self._duplex_event.wait()
-                            return self._duplex_result and not self._cancel_event.is_set()
-
-                        print_subjob_manual_duplex(backend, sub_job, settings.printer_name, tmp_dir, _wait_flip)
-                    else:
-                        backend.print_subjob(sub_job, settings.printer_name)
-
-                    success_count += len(sub_job.source_item_ids)
-                    with self._lock:
-                        for sid in sub_job.source_item_ids:
-                            item = self._find_item(sid)
-                            if item:
-                                item.status = FileStatus.DONE
-                except Exception as exc:
-                    err = str(exc)
-                    logger.exception("Lỗi in sub-job '%s': %s", sub_job.label, err)
-                    with self._lock:
-                        for sid in sub_job.source_item_ids:
-                            item = self._find_item(sid)
-                            if item:
-                                item.status = FileStatus.ERROR
-                                item.error_message = err
-                                failed_report.append({"id": item.id, "name": item.path.name, "error": err})
-                self._emit("progress", {"stage": f"Đã gửi ({idx}/{total_jobs}): {sub_job.label}", "done": idx, "total": total_jobs})
+                _dispatch_subjob(backend, sub_job, idx, total_jobs)
         except Exception as exc:
             logger.exception("Lỗi tổng quát khi in: %s", exc)
             self._emit("logLine", {"level": "ERROR", "message": str(exc)})
@@ -1186,7 +1514,7 @@ class FastPrintApi:
                     "cancelled": cancelled,
                 },
             )
-            self._emit_state()
+            _maybe_emit_state(force=True)
 
     # ---------- Watch Folder ----------
 
@@ -1224,7 +1552,7 @@ class FastPrintApi:
             watch_dir=target,
             settings_provider=lambda: self.settings,
             converter=self.converter,
-            backend_provider=lambda: select_print_backend(self.paths),
+            backend_provider=lambda: select_print_backend(self.paths, preferred=self.settings.print_engine),
             recursive=bool(recursive),
             debounce_seconds=float(debounce),
         )

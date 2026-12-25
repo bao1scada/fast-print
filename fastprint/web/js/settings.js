@@ -93,6 +93,11 @@
       keywords: "excel sheet tat ca dau active",
     },
     {
+      key: "excel_fast_export", tab: "excel", label: "Excel: Xuất PDF chế độ nhanh (giảm thời gian Publishing...)",
+      hint: "Dùng chất lượng tối ưu cho in văn phòng và bỏ metadata thừa để rút ngắn hộp thoại Publishing", type: "checkbox",
+      keywords: "excel nhanh fast export publishing pdf toc do",
+    },
+    {
       key: "dispatch_mode", tab: "batch", label: "Chế độ đẩy lệnh in",
       hint: "Gộp 1 lệnh in siêu tốc giúp giữ chặt thứ tự, tránh chen lệnh LAN", type: "select",
       options: [
@@ -100,6 +105,21 @@
         { value: "per_file", label: "In từng file riêng lẻ" },
       ],
       keywords: "gop lenh rieng le dispatch mode merged per file",
+    },
+    {
+      key: "pipeline_print", tab: "batch", label: "In gối đầu (ra trang đầu nhanh hơn)",
+      hint: "Vừa chuyển đổi các file phía sau vừa đẩy cụm đã sẵn sàng ra máy in, vẫn giữ đúng thứ tự", type: "checkbox",
+      keywords: "goi dau pipeline song song toc do trang dau",
+    },
+    {
+      key: "print_engine", tab: "batch", label: "Động cơ đẩy lệnh in",
+      hint: "PDF Direct gửi thẳng PDF gốc xuống máy in không qua render; tự quay về SumatraPDF với máy in ảo hoặc nếu driver từ chối RAW", type: "select",
+      options: [
+        { value: "auto", label: "SumatraPDF (Mặc định — tương thích mọi máy in)" },
+        { value: "pdf_direct", label: "PDF Direct RAW + PJL (Siêu tốc cho máy in mạng hỗ trợ PDF Direct)" },
+        { value: "gdi", label: "Win32 GDI (Dự phòng)" },
+      ],
+      keywords: "engine dong co sumatra pdf direct raw pjl 9100 gdi toc do",
     },
     {
       key: "duplex_blank_padding", tab: "batch", label: "Tự chèn trang trắng sau file lẻ (2 mặt gộp)",

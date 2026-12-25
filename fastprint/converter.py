@@ -6,6 +6,7 @@ import hashlib
 import logging
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -24,15 +25,18 @@ _DUMMY_PASSWORD = "__fastprint_no_pwd__"
 _EXCEL_SHEET_VISIBLE = -1
 _EXCEL_PORTRAIT = 1
 _EXCEL_LANDSCAPE = 2
+_EXCEL_CALC_MANUAL = -4135
+_EXCEL_QUALITY_STANDARD = 0
+_EXCEL_QUALITY_MINIMUM = 1
 _WORD_EXPORT_PDF = 17
 _MARGIN_POINTS_NARROW = 18.0  # 0.25 inch
 
-# 300 DPI canvas sizes (portrait)
-_PAPER_PIXELS_300DPI: dict[PaperSize, tuple[int, int]] = {
-    PaperSize.A4: (2480, 3508),
-    PaperSize.A5: (1748, 2480),
+# 200 DPI canvas sizes (portrait) — sharp for office printing & ~5-10x smaller than uncompressed 300 DPI
+_PAPER_PIXELS_200DPI: dict[PaperSize, tuple[int, int]] = {
+    PaperSize.A4: (1654, 2339),
+    PaperSize.A5: (1165, 1654),
 }
-_IMAGE_MARGIN_PX = 71  # ~6 mm at 300 DPI
+_IMAGE_MARGIN_PX = 47  # ~6 mm at 200 DPI
 
 
 class ConversionError(RuntimeError):
@@ -72,6 +76,9 @@ def is_office_available() -> bool:
 class ConversionOptions:
     excel_auto_fit: bool = False
     excel_sheet_mode: ExcelSheetMode = ExcelSheetMode.ALL_VISIBLE
+    excel_fast_export: bool = True
+    excel_page_from: int | None = None
+    excel_page_to: int | None = None
     image_paper_size: PaperSize = PaperSize.A4
     image_orientation: OrientationMode = OrientationMode.AUTO
     image_rotation: int = 0
@@ -82,11 +89,14 @@ class ConversionOptions:
     def cache_key_suffix(self, file_type: FileType) -> str:
         """Chỉ đưa các tùy chọn liên quan tới loại file để tránh làm mất cache không cần thiết."""
         if file_type == FileType.EXCEL:
-            return f"xl:fit={int(self.excel_auto_fit)}:sheet={self.excel_sheet_mode.value}"
+            key = f"xl:fit={int(self.excel_auto_fit)}:sheet={self.excel_sheet_mode.value}:fast={int(self.excel_fast_export)}"
+            if self.excel_page_from is not None and self.excel_page_to is not None:
+                key += f":p={int(self.excel_page_from)}-{int(self.excel_page_to)}"
+            return key
         if file_type == FileType.IMAGE:
             rot = int(self.image_rotation) % 360
             return (
-                f"img:paper={self.image_paper_size.value}:orient={self.image_orientation.value}"
+                f"img2:paper={self.image_paper_size.value}:orient={self.image_orientation.value}"
                 f":rot={rot}:ox={self.image_offset_x:.3f}:oy={self.image_offset_y:.3f}:sc={self.image_scale:.3f}"
             )
         if file_type == FileType.WORD:
@@ -142,6 +152,29 @@ def _apply_excel_auto_fit(ws: Any) -> None:
         ps.Orientation = _EXCEL_PORTRAIT
 
 
+def _export_excel_pdf(target: Any, dest_str: str, options: ConversionOptions) -> None:
+    kwargs: dict[str, Any] = {
+        "Type": 0,
+        "Filename": dest_str,
+        "Quality": _EXCEL_QUALITY_MINIMUM if options.excel_fast_export else _EXCEL_QUALITY_STANDARD,
+        "IncludeDocProperties": False,
+        "IgnorePrintAreas": False,
+        "OpenAfterPublish": False,
+    }
+    if (
+        options.excel_page_from is not None
+        and options.excel_page_to is not None
+        and int(options.excel_page_from) >= 1
+        and int(options.excel_page_to) >= int(options.excel_page_from)
+    ):
+        kwargs["From"] = int(options.excel_page_from)
+        kwargs["To"] = int(options.excel_page_to)
+    try:
+        target.ExportAsFixedFormat(**kwargs)
+    except TypeError:
+        target.ExportAsFixedFormat(0, dest_str)
+
+
 def _apply_excel_sheet_selection_and_export(wb: Any, dest_pdf: Path, options: ConversionOptions) -> None:
     """Chọn các sheet hợp lệ (bỏ ẩn/trống), tùy chọn Auto-Fit, và xuất PDF."""
     visible_sheets: list[Any] = []
@@ -165,8 +198,22 @@ def _apply_excel_sheet_selection_and_export(wb: Any, dest_pdf: Path, options: Co
         target_sheets = visible_sheets
 
     if options.excel_auto_fit:
-        for ws in target_sheets:
-            _apply_excel_auto_fit(ws)
+        app = getattr(wb, "Application", None)
+        has_print_comm = app is not None and hasattr(app, "PrintCommunication")
+        if has_print_comm:
+            try:
+                app.PrintCommunication = False
+            except Exception:
+                has_print_comm = False
+        try:
+            for ws in target_sheets:
+                _apply_excel_auto_fit(ws)
+        finally:
+            if has_print_comm:
+                try:
+                    app.PrintCommunication = True
+                except Exception:
+                    pass
 
     target_names = [str(getattr(s, "Name", "")) for s in target_sheets]
     if hasattr(wb, "selected_names"):
@@ -179,10 +226,8 @@ def _apply_excel_sheet_selection_and_export(wb: Any, dest_pdf: Path, options: Co
 
     active_sheet = getattr(wb, "ActiveSheet", None)
     dest_str = str(Path(dest_pdf).resolve())
-    if active_sheet is not None and hasattr(active_sheet, "ExportAsFixedFormat"):
-        active_sheet.ExportAsFixedFormat(0, dest_str)
-    else:
-        wb.ExportAsFixedFormat(0, dest_str)
+    export_target = active_sheet if (active_sheet is not None and hasattr(active_sheet, "ExportAsFixedFormat")) else wb
+    _export_excel_pdf(export_target, dest_str, options)
 
 
 def _friendly_office_error(kind: str, src: Path, exc: Exception) -> str:
@@ -210,6 +255,9 @@ class OfficeSession:
         self._com_init = com_init
         self._com_uninit = com_uninit
         self._excel_app: Any = None
+        self._excel_pid: int | None = None
+        self._excel_anchor_wb: Any = None
+        self._aborted = False
         self._word_app: Any = None
         self._com_initialized = False
 
@@ -252,12 +300,30 @@ class OfficeSession:
             app.Visible = False
             app.DisplayAlerts = False
             app.ScreenUpdating = False
+            for attr, val in (
+                ("EnableEvents", False),
+                ("AskToUpdateLinks", False),
+                ("DisplayStatusBar", False),
+            ):
+                try:
+                    setattr(app, attr, val)
+                except Exception:
+                    pass
             try:
-                app.AskToUpdateLinks = False
+                import win32process
+
+                _, pid = win32process.GetWindowThreadProcessId(app.Hwnd)
+                if pid:
+                    self._excel_pid = int(pid)
+            except Exception:
+                self._excel_pid = None
+            try:
+                self._excel_anchor_wb = app.Workbooks.Add()
+                app.Calculation = _EXCEL_CALC_MANUAL
             except Exception:
                 pass
             self._excel_app = app
-            logger.debug("Đã khởi chạy phiên Microsoft Excel nền.")
+            logger.debug("Đã khởi chạy phiên Microsoft Excel nền (PID=%s).", self._excel_pid)
             return app
         except Exception as exc:
             raise ConversionError(
@@ -348,14 +414,39 @@ class OfficeSession:
                     except Exception:
                         pass
 
+    def abort(self) -> None:
+        """Ngắt khẩn cấp tiến trình Excel nền riêng của phiên này khi người dùng bấm DỪNG IN."""
+        self._aborted = True
+        pid = self._excel_pid
+        if pid and sys.platform.startswith("win"):
+            try:
+                kwargs: dict[str, Any] = {"capture_output": True, "shell": False}
+                if hasattr(subprocess, "CREATE_NO_WINDOW"):
+                    kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+                subprocess.run(["taskkill", "/F", "/PID", str(pid)], **kwargs)
+                logger.warning("Đã buộc dừng tiến trình Excel nền PID=%s theo yêu cầu hủy in.", pid)
+            except Exception as exc:
+                logger.debug("Không taskkill được Excel PID=%s: %s", pid, exc)
+            finally:
+                self._excel_pid = None
+
     def close(self) -> None:
+        if self._excel_anchor_wb is not None:
+            try:
+                self._excel_anchor_wb.Close(SaveChanges=False)
+            except Exception:
+                pass
+            self._excel_anchor_wb = None
+
         if self._excel_app is not None:
             try:
-                self._excel_app.Quit()
-                logger.debug("Đã đóng phiên Microsoft Excel nền.")
+                if not self._aborted:
+                    self._excel_app.Quit()
+                    logger.debug("Đã đóng phiên Microsoft Excel nền.")
             except Exception as exc:
                 logger.debug("Bỏ qua lỗi khi đóng Excel COM: %s", exc)
             self._excel_app = None
+        self._excel_pid = None
 
         if self._word_app is not None:
             try:
@@ -505,7 +596,7 @@ class DocumentConverter:
     ) -> int:
         resolved = Path(src).resolve()
         pages: list[Image.Image] = []
-        base_w, base_h = _PAPER_PIXELS_300DPI[paper_size]
+        base_w, base_h = _PAPER_PIXELS_200DPI[paper_size]
         rot = int(image_rotation) % 360
 
         try:
@@ -539,7 +630,7 @@ class DocumentConverter:
                     scale = base_scale * max(0.2, min(3.0, float(image_scale)))
                     new_w = max(1, int(round(rgb.width * scale)))
                     new_h = max(1, int(round(rgb.height * scale)))
-                    resized = rgb.resize((new_w, new_h), Image.Resampling.LANCZOS)
+                    resized = rgb.resize((new_w, new_h), Image.Resampling.BICUBIC)
 
                     canvas = Image.new("RGB", (canvas_w, canvas_h), (255, 255, 255))
                     off_px_x = int(round(float(image_offset_x) * max_w * 0.5))
@@ -560,7 +651,9 @@ class DocumentConverter:
         first.save(
             str(dest_pdf),
             format="PDF",
-            resolution=300.0,
+            resolution=200.0,
+            quality=82,
+            optimize=True,
             save_all=bool(rest),
             append_images=rest,
         )
