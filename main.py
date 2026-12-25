@@ -7,7 +7,7 @@ import sys
 
 from fastprint import APP_NAME, __version__
 from fastprint.logging_setup import setup_logging
-from fastprint.paths import get_app_paths, locate_sumatra_pdf, locate_user_guide
+from fastprint.paths import get_app_paths, locate_sumatra_pdf, locate_user_guide, unblock_bundle_files
 
 
 def run_self_test() -> int:
@@ -23,7 +23,8 @@ def run_self_test() -> int:
             errors.append(f"import {mod_name}: {exc}")
 
     if sys.platform.startswith("win"):
-        for win_mod in ("win32print", "win32ui", "win32gui", "win32con", "win32com.client", "pythoncom"):
+        unblock_bundle_files(paths)
+        for win_mod in ("win32print", "win32ui", "win32gui", "win32con", "win32com.client", "pythoncom", "clr"):
             try:
                 __import__(win_mod)
             except Exception as exc:

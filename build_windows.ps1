@@ -48,6 +48,7 @@ python -m PyInstaller FastPrint.spec --noconfirm
 
 # 4. Copy HUONG_DAN_SU_DUNG.txt ra ngay canh FastPrint.exe
 Copy-Item -Path "HUONG_DAN_SU_DUNG.txt" -Destination "dist\FastPrint\HUONG_DAN_SU_DUNG.txt" -Force
+Copy-Item -Path "FastPrint.exe.config" -Destination "dist\FastPrint\FastPrint.exe.config" -Force
 
 # 5. Kiem tra self-test tren ban .exe dong goi
 Write-Host "Dang chay FastPrint.exe --self-test..." -ForegroundColor Cyan

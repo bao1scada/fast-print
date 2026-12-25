@@ -10,7 +10,7 @@ from typing import Any
 
 from fastprint import APP_NAME, __version__
 from fastprint.logging_setup import install_crash_hooks, log_environment_snapshot, setup_logging
-from fastprint.paths import AppPaths, get_app_paths
+from fastprint.paths import AppPaths, get_app_paths, unblock_bundle_files
 from fastprint.printer_discovery import get_default_printer_name, list_printers
 from fastprint.webui.bridge import FastPrintApi
 
@@ -75,6 +75,9 @@ def run_app(paths: AppPaths | None = None) -> int:
         ui_callback=lambda lvl, msg: _emit_to_js("logLine", {"level": lvl, "message": msg}),
     )
     install_crash_hooks(resolved_paths.logs_dir)
+    unblocked = unblock_bundle_files(resolved_paths)
+    if unblocked > 0:
+        logger.info("Đã gỡ cờ chặn tải mạng (Zone.Identifier) cho %d file DLL/EXE.", unblocked)
 
     api = FastPrintApi(
         paths=resolved_paths,

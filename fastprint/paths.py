@@ -112,3 +112,36 @@ def locate_user_guide(paths: AppPaths | None = None) -> Path | None:
         if candidate.is_file():
             return candidate
     return None
+
+
+def unblock_zone_identifiers(roots: list[Path] | tuple[Path, ...]) -> int:
+    """Gỡ luồng ADS `:Zone.Identifier` (Mark-of-the-Web) khỏi file .dll/.pyd/.exe trong các thư mục chỉ định."""
+    target_exts = {".dll", ".pyd", ".exe"}
+    seen: set[Path] = set()
+    unblocked = 0
+    for root in roots:
+        try:
+            resolved_root = Path(root).resolve()
+        except OSError:
+            continue
+        if resolved_root in seen or not resolved_root.is_dir():
+            continue
+        seen.add(resolved_root)
+        for dirpath, _dirnames, filenames in os.walk(resolved_root):
+            for filename in filenames:
+                if os.path.splitext(filename)[1].lower() not in target_exts:
+                    continue
+                full_path = os.path.join(dirpath, filename)
+                try:
+                    os.remove(f"{full_path}:Zone.Identifier")
+                    unblocked += 1
+                except OSError:
+                    pass
+    return unblocked
+
+
+def unblock_bundle_files(paths: AppPaths) -> int:
+    """Tự động gỡ cờ chặn tải mạng trên Windows khi chạy bản đóng gói (frozen)."""
+    if not sys.platform.startswith("win") or not getattr(sys, "frozen", False):
+        return 0
+    return unblock_zone_identifiers((paths.bundle_dir, paths.app_dir))

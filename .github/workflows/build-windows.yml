@@ -90,11 +90,13 @@ jobs:
         run: |
           pyinstaller FastPrint.spec --noconfirm
           Copy-Item -Path "HUONG_DAN_SU_DUNG.txt" -Destination "dist\FastPrint\HUONG_DAN_SU_DUNG.txt" -Force
+          Copy-Item -Path "FastPrint.exe.config" -Destination "dist\FastPrint\FastPrint.exe.config" -Force
 
       - name: Verify bundle layout and run frozen self-test
         shell: pwsh
         run: |
           if (-not (Test-Path "dist\FastPrint\FastPrint.exe")) { throw "Missing FastPrint.exe" }
+          if (-not (Test-Path "dist\FastPrint\FastPrint.exe.config")) { throw "Missing FastPrint.exe.config" }
           if (-not (Test-Path "dist\FastPrint\HUONG_DAN_SU_DUNG.txt")) { throw "Missing HUONG_DAN_SU_DUNG.txt" }
           $hasSumatra = (Test-Path "dist\FastPrint\_internal\bin\SumatraPDF.exe") -or (Test-Path "dist\FastPrint\bin\SumatraPDF.exe")
           if (-not $hasSumatra) { throw "Missing bundled SumatraPDF.exe" }
