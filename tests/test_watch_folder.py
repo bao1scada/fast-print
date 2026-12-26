@@ -161,3 +161,47 @@ def test_safe_move_file_unique_suffix(tmp_path: Path):
     m2 = safe_move_file(s2, dest)
     assert m2 != m1
     assert m2.exists() and m1.exists()
+
+
+def test_watch_folder_batches_multiple_files_into_single_print_job(tmp_path: Path):
+    watch_dir = tmp_path / "watch"
+    watch_dir.mkdir()
+    clock = _FakeClock()
+    backend = _FakeBackend()
+    conv = DocumentConverter(tmp_path / "cache")
+    settings = PrintSettings(printer_name="Shared Office Printer")
+
+    proc = WatchFolderProcessor(
+        watch_dir=watch_dir,
+        settings_provider=lambda: settings,
+        converter=conv,
+        backend_provider=lambda: backend,
+        recursive=True,
+        debounce_seconds=2.0,
+        clock=clock,
+    )
+
+    make_pdf(watch_dir / "doc_b.pdf", 1)
+    make_pdf(watch_dir / "doc_a.pdf", 2)
+    assert proc.poll_once() == []
+
+    # Staggered arrival before the first two finish stabilizing -> keep waiting for whole drop
+    clock.t = 1.5
+    make_pdf(watch_dir / "doc_c.pdf", 1)
+    assert proc.poll_once() == []
+
+    # At t=2.5, doc_a & doc_b are stable (2.5s), but doc_c is only 1.0s old -> wait for quiet window!
+    clock.t = 2.5
+    assert proc.poll_once() == []
+    assert len(backend.printed) == 0
+
+    # At t=3.6, doc_a, doc_b, and doc_c are all stable -> 1 merged print job!
+    clock.t = 3.6
+    events = proc.poll_once()
+    assert len(events) == 3
+    assert all(e.success for e in events)
+    assert len(backend.printed) == 1
+    assert "3 file" in backend.printed[0]
+    done_names = sorted(p.name for p in (watch_dir / WATCH_DONE_DIR).iterdir())
+    assert done_names == ["doc_a.pdf", "doc_b.pdf", "doc_c.pdf"]
+    assert [e.source_path.name for e in events] == ["doc_a.pdf", "doc_b.pdf", "doc_c.pdf"]

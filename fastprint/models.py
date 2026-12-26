@@ -120,7 +120,8 @@ class PrintSettings:
     excel_fast_export: bool = True
     duplex_blank_padding: bool = True
     manual_duplex: bool = False
-    pipeline_print: bool = True
+    pipeline_print: bool = False
+    settings_schema_version: int = 2
     print_engine: str = "auto"
     page_warn_threshold: int = 100
     watch_folder_path: str = ""
@@ -150,6 +151,7 @@ class PrintSettings:
             "duplex_blank_padding": self.duplex_blank_padding,
             "manual_duplex": self.manual_duplex,
             "pipeline_print": self.pipeline_print,
+            "settings_schema_version": self.settings_schema_version,
             "print_engine": self.print_engine,
             "page_warn_threshold": self.page_warn_threshold,
             "watch_folder_path": self.watch_folder_path,
@@ -181,6 +183,12 @@ class PrintSettings:
             duplex_blank_padding=bool(data.get("duplex_blank_padding", defaults.duplex_blank_padding)),
             manual_duplex=bool(data.get("manual_duplex", defaults.manual_duplex)),
             pipeline_print=bool(data.get("pipeline_print", defaults.pipeline_print)),
+            settings_schema_version=_parse_int(
+                data.get("settings_schema_version"),
+                defaults.settings_schema_version,
+                1,
+                99,
+            ),
             print_engine=(
                 str(data.get("print_engine", defaults.print_engine) or "auto")
                 if str(data.get("print_engine", defaults.print_engine) or "auto") in ("auto", "pdf_direct", "gdi")

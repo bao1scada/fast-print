@@ -1,9 +1,9 @@
-# FastPrint — In Tài Liệu Nhanh (v2.0.0)
+# FastPrint — In Tài Liệu Nhanh (v2.1.0)
 
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%2064--bit-0078D6?logo=windows&logoColor=white)
 ![Python](https://img.shields.io/badge/Python-3.11%2B-blue?logo=python&logoColor=white)
 ![UI](https://img.shields.io/badge/UI-Edge%20WebView2-0078D7)
-![Release](https://img.shields.io/badge/Release-v2.0.0-16A34A)
+![Release](https://img.shields.io/badge/Release-v2.1.0-16A34A)
 
 Ứng dụng desktop Windows độc lập giúp **in hàng loạt tài liệu hỗn hợp** (`PDF`, `Excel`, `Word`, `Hình ảnh`) tốc độ cao trên máy in văn phòng A4/A5 (USB / mạng LAN), với giao diện 2 cột tối giản trên **Edge WebView2**, xem trước tờ giấy độ phân giải cao có **zoom/pan**, **mở khóa PDF mật khẩu (RAM)**, **in 2 mặt thủ công**, **Watch Folder** chạy nền khay hệ thống, và hệ thống **log DEBUG + xuất gói chẩn đoán ZIP**.
 
@@ -11,7 +11,13 @@
 
 ---
 
-## Tính năng nổi bật (v2.0.0)
+## Tính năng nổi bật (v2.1.0)
+
+- **Chống chen lệnh trên máy in dùng chung (Mặc định 1 lệnh duy nhất):**
+  - Mặc định tắt chế độ *In gối đầu / cuốn chiếu* (tự động di chuyển cấu hình khi nâng cấp từ v2.0.x) để không cắt nhỏ lô in giữa chừng; giữ công tắc tùy chọn kèm cảnh báo cho máy in cá nhân.
+  - **Chuyển sẵn ngầm (Background Pre-conversion):** ngay khi thả file vào hàng đợi, app âm thầm chuyển sẵn PDF/Ảnh/Excel/Word ở mức ưu tiên thấp (`BELOW_NORMAL_PRIORITY_CLASS`) và chạy **song song 3 luồng riêng** (Ảnh/PDF + Excel COM + Word COM) để bấm In là gộp và bắn 1 lệnh siêu tốc, không giật lag.
+  - **Cảnh báo tách lệnh:** hiện lưu ý ngay dưới bộ đếm và trong nhật ký nếu có file ghi đè cài đặt khác nhau làm tách lô in thành nhiều lệnh.
+  - **Watch Folder gom lô nguyên khối:** đợi hết khoảng ổn định của cả đợt thả file rồi gộp toàn bộ thành **1 lệnh in duy nhất** trước khi đẩy ra máy in.
 
 - **Giao diện 2 cột tối giản (Edge WebView2):**
   - Cột trái: `+ Thêm file` / `+ Thêm thư mục`, thẻ chọn máy in + **Thuộc tính máy in gốc Windows** + trạng thái trực tiếp + **In trang thử**, nút **`BẮT ĐẦU IN` / `DỪNG IN`**, bộ đếm trang/tờ giấy, **xem trước nguyên tờ giấy** (có lề vật lý máy in & khung nét đứt vùng in), nút `Watch Folder` và `Cài đặt`.

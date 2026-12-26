@@ -3,4 +3,4 @@
 
 APP_NAME = "FastPrint — In Tài Liệu Nhanh"
 APP_SHORT_NAME = "FastPrint"
-__version__ = "2.0.3"
+__version__ = "2.1.0"

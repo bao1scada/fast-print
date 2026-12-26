@@ -7,14 +7,14 @@ import shutil
 import tempfile
 import time
 import traceback
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
 from fastprint.batch_planner import build_batch_plan
-from fastprint.converter import ConversionOptions, DocumentConverter
-from fastprint.models import FileStatus, FileType, PrintSettings, QueueItem
+from fastprint.converter import ConversionOptions, ConversionResult, DocumentConverter
+from fastprint.models import DispatchMode, FileStatus, FileType, PrintSettings, QueueItem
 from fastprint.print_engine import PrintBackend
 from fastprint.scanner import detect_file_type, scan_inputs
 
@@ -37,6 +37,7 @@ class _TrackedFile:
     size: int
     mtime_ns: int
     stable_since: float
+    first_seen: float
 
 
 def safe_move_file(src: Path, dest_dir: Path) -> Path:
@@ -83,7 +84,7 @@ def _is_readable(path: Path) -> bool:
 
 
 class WatchFolderProcessor:
-    """Quét định kỳ Watch Folder và tự động chuyển đổi/đẩy in các file mới đã ghi xong."""
+    """Quét định kỳ Watch Folder, đợi hết cửa sổ ổn định rồi gom cả lô thành 1 lệnh in duy nhất."""
 
     def __init__(
         self,
@@ -105,6 +106,16 @@ class WatchFolderProcessor:
         self._tracked: dict[Path, _TrackedFile] = {}
         self._warned_no_printer = False
 
+    def _move_to_error(self, fpath: Path, err_msg: str, tb_text: str) -> WatchEvent:
+        dest: Path | None = None
+        try:
+            dest = safe_move_file(fpath, self.watch_dir / WATCH_ERROR_DIR)
+            _write_error_sidecar(dest, err_msg, tb_text)
+        except OSError as move_exc:
+            logger.error("Không thể chuyển file lỗi '%s' sang %s/: %s", fpath.name, WATCH_ERROR_DIR, move_exc)
+        self._tracked.pop(fpath, None)
+        return WatchEvent(fpath, False, dest, f"Lỗi khi in '{fpath.name}': {err_msg}")
+
     def poll_once(self) -> list[WatchEvent]:
         if not self.watch_dir.is_dir():
             return []
@@ -123,6 +134,7 @@ class WatchFolderProcessor:
                 del self._tracked[old_path]
 
         ready: list[Path] = []
+        has_unstable = False
         for fpath in found:
             try:
                 st = fpath.stat()
@@ -130,17 +142,33 @@ class WatchFolderProcessor:
                 continue
             prev = self._tracked.get(fpath)
             if prev is None or prev.size != st.st_size or prev.mtime_ns != st.st_mtime_ns:
+                first_seen = prev.first_seen if prev is not None else now
                 self._tracked[fpath] = _TrackedFile(
                     size=st.st_size,
                     mtime_ns=st.st_mtime_ns,
                     stable_since=now,
+                    first_seen=first_seen,
                 )
+                has_unstable = True
                 continue
             if (now - prev.stable_since) >= self.debounce_seconds and _is_readable(fpath):
                 ready.append(fpath)
+            else:
+                has_unstable = True
 
         if not ready:
             return []
+
+        # Quiet batch window: wait until all files in the drop stabilize so they merge into 1 print job.
+        max_batch_wait = max(30.0, self.debounce_seconds * 6.0)
+        if has_unstable:
+            oldest_ready_wait = max(
+                (now - self._tracked[p].first_seen) for p in ready if p in self._tracked
+            )
+            if oldest_ready_wait < max_batch_wait:
+                return []
+
+        ready.sort(key=lambda p: p.name.lower())
 
         settings = self._settings_provider()
         if not settings.printer_name:
@@ -158,70 +186,87 @@ class WatchFolderProcessor:
         self._warned_no_printer = False
 
         events: list[WatchEvent] = []
+        converted_items: list[QueueItem] = []
+        item_meta: dict[str, tuple[Path, ConversionResult]] = {}
+
+        conv_opts = ConversionOptions(
+            excel_auto_fit=settings.excel_auto_fit,
+            excel_sheet_mode=settings.excel_sheet_mode,
+            excel_fast_export=settings.excel_fast_export,
+            image_paper_size=settings.paper_size,
+            image_orientation=settings.orientation,
+        )
+
         needs_office = any(detect_file_type(p) in (FileType.EXCEL, FileType.WORD) for p in ready)
         office_ctx = self._converter.create_office_session() if needs_office else None
         backend = self._backend_provider()
 
         try:
             session = office_ctx.__enter__() if office_ctx is not None else None
-            for fpath in ready:
-                events.append(self._process_one(fpath, settings, backend, session))
+            for idx, fpath in enumerate(ready):
+                ftype = detect_file_type(fpath)
+                if ftype is None:
+                    self._tracked.pop(fpath, None)
+                    events.append(WatchEvent(fpath, False, None, f"Định dạng không được hỗ trợ: {fpath.name}"))
+                    continue
+                try:
+                    logger.info("Watch Folder bắt đầu chuẩn bị: %s", fpath.name)
+                    conv_res = self._converter.convert(fpath, ftype, conv_opts, session=session)
+                    item_id = f"watch-{idx}-{fpath.name}"
+                    item = QueueItem(
+                        id=item_id,
+                        path=fpath,
+                        file_type=ftype,
+                        checked=True,
+                        status=FileStatus.READY,
+                        converted_pdf=conv_res.pdf_path,
+                        source_page_count=conv_res.page_count,
+                    )
+                    converted_items.append(item)
+                    item_meta[item_id] = (fpath, conv_res)
+                except Exception as exc:
+                    tb_text = traceback.format_exc()
+                    logger.exception("Watch Folder LỖI chuyển đổi '%s': %s", fpath.name, exc)
+                    events.append(self._move_to_error(fpath, str(exc), tb_text))
         finally:
             if office_ctx is not None:
                 office_ctx.__exit__(None, None, None)
 
-        return events
+        if not converted_items:
+            return events
 
-    def _process_one(
-        self,
-        fpath: Path,
-        settings: PrintSettings,
-        backend: PrintBackend,
-        session,
-    ) -> WatchEvent:
-        ftype = detect_file_type(fpath)
-        if ftype is None:
-            self._tracked.pop(fpath, None)
-            return WatchEvent(fpath, False, None, f"Định dạng không được hỗ trợ: {fpath.name}")
-
-        conv_opts = ConversionOptions(
-            excel_auto_fit=settings.excel_auto_fit,
-            excel_sheet_mode=settings.excel_sheet_mode,
-            image_paper_size=settings.paper_size,
-            image_orientation=settings.orientation,
-        )
-
+        # Always merge the entire Watch Folder batch into 1 atomic print job to prevent interleaving.
+        watch_settings = replace(settings, dispatch_mode=DispatchMode.MERGED)
         try:
-            logger.info("Watch Folder bắt đầu xử lý: %s", fpath.name)
-            conv_res = self._converter.convert(fpath, ftype, conv_opts, session=session)
-            item = QueueItem(
-                id=f"watch-{fpath.name}",
-                path=fpath,
-                file_type=ftype,
-                checked=True,
-                status=FileStatus.READY,
-                converted_pdf=conv_res.pdf_path,
-                source_page_count=conv_res.page_count,
-            )
             with tempfile.TemporaryDirectory(prefix="fp_watch_") as tmp_dir:
-                plan = build_batch_plan([item], settings, Path(tmp_dir))
+                plan = build_batch_plan(converted_items, watch_settings, Path(tmp_dir))
                 for sub_job in plan.sub_jobs:
-                    backend.print_subjob(sub_job, settings.printer_name)
-
-            dest = safe_move_file(fpath, self.watch_dir / WATCH_DONE_DIR)
-            self._tracked.pop(fpath, None)
-            msg = f"Đã in thành công ({conv_res.page_count} tr.) và chuyển vào {WATCH_DONE_DIR}/{dest.name}"
-            logger.info("Watch Folder OK: %s -> %s", fpath.name, dest)
-            return WatchEvent(fpath, True, dest, msg)
+                    try:
+                        backend.print_subjob(sub_job, settings.printer_name)
+                        for sid in sub_job.source_item_ids:
+                            fpath, conv_res = item_meta[sid]
+                            dest = safe_move_file(fpath, self.watch_dir / WATCH_DONE_DIR)
+                            self._tracked.pop(fpath, None)
+                            msg = (
+                                f"Đã in gộp ({len(sub_job.source_item_ids)} file, "
+                                f"{conv_res.page_count} tr.) và chuyển vào {WATCH_DONE_DIR}/{dest.name}"
+                            )
+                            logger.info("Watch Folder OK: %s -> %s", fpath.name, dest)
+                            events.append(WatchEvent(fpath, True, dest, msg))
+                    except Exception as exc:
+                        tb_text = traceback.format_exc()
+                        err_msg = str(exc)
+                        logger.exception("Watch Folder LỖI khi in lô '%s': %s", sub_job.label, err_msg)
+                        for sid in sub_job.source_item_ids:
+                            fpath, _conv_res = item_meta[sid]
+                            events.append(self._move_to_error(fpath, err_msg, tb_text))
         except Exception as exc:
             tb_text = traceback.format_exc()
             err_msg = str(exc)
-            logger.exception("Watch Folder LỖI với '%s': %s", fpath.name, err_msg)
-            dest: Path | None = None
-            try:
-                dest = safe_move_file(fpath, self.watch_dir / WATCH_ERROR_DIR)
-                _write_error_sidecar(dest, err_msg, tb_text)
-            except OSError as move_exc:
-                logger.error("Không thể chuyển file lỗi '%s' sang %s/: %s", fpath.name, WATCH_ERROR_DIR, move_exc)
-            self._tracked.pop(fpath, None)
-            return WatchEvent(fpath, False, dest, f"Lỗi khi in '{fpath.name}': {err_msg}")
+            logger.exception("Watch Folder LỖI lập kế hoạch lô in: %s", err_msg)
+            for item in converted_items:
+                fpath, _conv_res = item_meta[item.id]
+                if fpath.exists():
+                    events.append(self._move_to_error(fpath, err_msg, tb_text))
+
+        return events

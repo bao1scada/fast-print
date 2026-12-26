@@ -14,6 +14,9 @@ from fastprint.models import PrintSettings
 logger = logging.getLogger("fastprint.settings")
 
 
+CURRENT_SETTINGS_SCHEMA_VERSION = 2
+
+
 def load_settings(path: Path) -> PrintSettings:
     """Đọc PrintSettings từ JSON. Nếu file hỏng, tự sao lưu *.corrupt.<ts> và trả về mặc định."""
     target = Path(path)
@@ -23,6 +26,19 @@ def load_settings(path: Path) -> PrintSettings:
     try:
         raw = json.loads(target.read_text(encoding="utf-8"))
         settings = PrintSettings.from_dict(raw)
+        if isinstance(raw, dict):
+            try:
+                raw_schema = int(raw.get("settings_schema_version", 1))
+            except (TypeError, ValueError):
+                raw_schema = 1
+            if raw_schema < CURRENT_SETTINGS_SCHEMA_VERSION:
+                settings.settings_schema_version = CURRENT_SETTINGS_SCHEMA_VERSION
+                if raw.get("pipeline_print") is True:
+                    settings.pipeline_print = False
+                    logger.info(
+                        "Di chuyển cấu hình v2.0.x -> v2.1.0: tắt mặc định 'In gối đầu' để tránh chen lệnh trên máy in dùng chung."
+                    )
+                    save_settings(settings, target)
         logger.debug("Đã nạp cấu hình từ %s", target)
         return settings
     except Exception as exc:

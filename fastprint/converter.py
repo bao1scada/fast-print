@@ -240,6 +240,29 @@ def _friendly_office_error(kind: str, src: Path, exc: Exception) -> str:
     return f"Không thể chuyển đổi file {kind} '{src.name}' sang PDF: {text}"
 
 
+_BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
+_PROCESS_SET_INFORMATION = 0x0200
+
+
+def _set_process_below_normal(pid: int | None) -> None:
+    """Hạ mức ưu tiên tiến trình nền trên Windows để không gây giật lag ứng dụng đang dùng."""
+    if not pid or not sys.platform.startswith("win"):
+        return
+    try:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(_PROCESS_SET_INFORMATION, False, int(pid))
+        if not handle:
+            return
+        try:
+            kernel32.SetPriorityClass(handle, _BELOW_NORMAL_PRIORITY_CLASS)
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception as exc:
+        logger.debug("Không thể hạ ưu tiên tiến trình PID=%s: %s", pid, exc)
+
+
 class OfficeSession:
     """Quản lý dùng chung 1 phiên Microsoft Excel/Word COM xuyên suốt cả lô in."""
 
@@ -249,16 +272,19 @@ class OfficeSession:
         word_factory: Callable[[], Any] | None = None,
         com_init: Callable[[], None] | None = None,
         com_uninit: Callable[[], None] | None = None,
+        low_priority: bool = False,
     ) -> None:
         self._excel_factory = excel_factory
         self._word_factory = word_factory
         self._com_init = com_init
         self._com_uninit = com_uninit
+        self._low_priority = bool(low_priority)
         self._excel_app: Any = None
         self._excel_pid: int | None = None
         self._excel_anchor_wb: Any = None
         self._aborted = False
         self._word_app: Any = None
+        self._word_pid: int | None = None
         self._com_initialized = False
 
     def __enter__(self) -> OfficeSession:
@@ -315,6 +341,8 @@ class OfficeSession:
                 _, pid = win32process.GetWindowThreadProcessId(app.Hwnd)
                 if pid:
                     self._excel_pid = int(pid)
+                    if self._low_priority:
+                        _set_process_below_normal(self._excel_pid)
             except Exception:
                 self._excel_pid = None
             try:
@@ -343,8 +371,23 @@ class OfficeSession:
             app = win32com.client.DispatchEx("Word.Application")
             app.Visible = False
             app.DisplayAlerts = 0
+            try:
+                import win32process
+
+                hwnd = getattr(app, "Hwnd", None)
+                if hwnd is None:
+                    win = getattr(app, "ActiveWindow", None)
+                    hwnd = getattr(win, "Hwnd", None) if win is not None else None
+                if hwnd:
+                    _, pid = win32process.GetWindowThreadProcessId(hwnd)
+                    if pid:
+                        self._word_pid = int(pid)
+                        if self._low_priority:
+                            _set_process_below_normal(self._word_pid)
+            except Exception:
+                self._word_pid = None
             self._word_app = app
-            logger.debug("Đã khởi chạy phiên Microsoft Word nền.")
+            logger.debug("Đã khởi chạy phiên Microsoft Word nền (PID=%s).", self._word_pid)
             return app
         except Exception as exc:
             raise ConversionError(
@@ -415,20 +458,21 @@ class OfficeSession:
                         pass
 
     def abort(self) -> None:
-        """Ngắt khẩn cấp tiến trình Excel nền riêng của phiên này khi người dùng bấm DỪNG IN."""
+        """Ngắt khẩn cấp tiến trình Excel/Word nền riêng của phiên này khi người dùng bấm DỪNG IN."""
         self._aborted = True
-        pid = self._excel_pid
-        if pid and sys.platform.startswith("win"):
-            try:
-                kwargs: dict[str, Any] = {"capture_output": True, "shell": False}
-                if hasattr(subprocess, "CREATE_NO_WINDOW"):
-                    kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-                subprocess.run(["taskkill", "/F", "/PID", str(pid)], **kwargs)
-                logger.warning("Đã buộc dừng tiến trình Excel nền PID=%s theo yêu cầu hủy in.", pid)
-            except Exception as exc:
-                logger.debug("Không taskkill được Excel PID=%s: %s", pid, exc)
-            finally:
-                self._excel_pid = None
+        for kind, pid_attr in (("Excel", "_excel_pid"), ("Word", "_word_pid")):
+            pid = getattr(self, pid_attr, None)
+            if pid and sys.platform.startswith("win"):
+                try:
+                    kwargs: dict[str, Any] = {"capture_output": True, "shell": False}
+                    if hasattr(subprocess, "CREATE_NO_WINDOW"):
+                        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+                    subprocess.run(["taskkill", "/F", "/PID", str(pid)], **kwargs)
+                    logger.warning("Đã buộc dừng tiến trình %s nền PID=%s theo yêu cầu hủy in.", kind, pid)
+                except Exception as exc:
+                    logger.debug("Không taskkill được %s PID=%s: %s", kind, pid, exc)
+                finally:
+                    setattr(self, pid_attr, None)
 
     def close(self) -> None:
         if self._excel_anchor_wb is not None:
@@ -450,11 +494,13 @@ class OfficeSession:
 
         if self._word_app is not None:
             try:
-                self._word_app.Quit()
-                logger.debug("Đã đóng phiên Microsoft Word nền.")
+                if not self._aborted:
+                    self._word_app.Quit()
+                    logger.debug("Đã đóng phiên Microsoft Word nền.")
             except Exception as exc:
                 logger.debug("Bỏ qua lỗi khi đóng Word COM: %s", exc)
             self._word_app = None
+        self._word_pid = None
 
         if self._com_initialized:
             try:
@@ -481,8 +527,13 @@ class DocumentConverter:
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self._office_session_factory = office_session_factory or OfficeSession
 
-    def create_office_session(self) -> OfficeSession:
-        return self._office_session_factory()
+    def create_office_session(self, low_priority: bool = False) -> OfficeSession:
+        if self._office_session_factory is OfficeSession:
+            return OfficeSession(low_priority=low_priority)
+        try:
+            return self._office_session_factory(low_priority=low_priority)  # type: ignore[call-arg]
+        except TypeError:
+            return self._office_session_factory()
 
     def _compute_cache_path(self, src: Path, file_type: FileType, options: ConversionOptions) -> Path:
         st = src.stat()

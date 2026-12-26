@@ -27,8 +27,32 @@ def test_defaults_match_spec():
     assert s.excel_auto_fit is False
     assert s.excel_sheet_mode == ExcelSheetMode.ALL_VISIBLE
     assert s.duplex_blank_padding is True
+    assert s.pipeline_print is False
+    assert s.settings_schema_version == 2
     assert s.page_warn_threshold == 100
     assert s.sort_mode == SortMode.MANUAL
+
+
+def test_legacy_v20_settings_migrates_pipeline_print_to_false(tmp_path: Path):
+    cfg_path = tmp_path / "settings.json"
+    legacy = {"printer_name": "HP Shared LAN", "pipeline_print": True}
+    cfg_path.write_text(json.dumps(legacy), encoding="utf-8")
+
+    migrated = load_settings(cfg_path)
+    assert migrated.printer_name == "HP Shared LAN"
+    assert migrated.pipeline_print is False
+    assert migrated.settings_schema_version == 2
+
+    persisted = json.loads(cfg_path.read_text(encoding="utf-8"))
+    assert persisted["pipeline_print"] is False
+    assert persisted["settings_schema_version"] == 2
+
+    # User explicitly re-enables pipeline_print on v2 schema -> must be respected!
+    persisted["pipeline_print"] = True
+    cfg_path.write_text(json.dumps(persisted), encoding="utf-8")
+    reloaded = load_settings(cfg_path)
+    assert reloaded.pipeline_print is True
+    assert reloaded.settings_schema_version == 2
 
 
 def test_settings_roundtrip_and_missing_file(tmp_path: Path):

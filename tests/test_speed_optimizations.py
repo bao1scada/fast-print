@@ -344,3 +344,207 @@ def test_api_skips_reprobe_and_pipelines_in_order(tmp_path: Path):
     assert bc["success_count"] == 2
     assert bc["failed_count"] == 0
     assert bc["cancelled"] is False
+
+
+def test_default_print_dispatches_single_atomic_job_even_over_12_files_and_25_pages(tmp_path: Path):
+    paths = get_app_paths(override_data_dir=tmp_path / "data")
+    done_event = threading.Event()
+    events: list[tuple[str, dict]] = []
+
+    def _emit(name, payload):
+        events.append((name, payload))
+        if name == "batchComplete":
+            done_event.set()
+
+    api = FastPrintApi(paths=paths, emitter=_emit, defer_startup_probe=False, enable_bg_preconvert=False)
+    try:
+        pdfs = [make_pdf(tmp_path / f"f_{i:02d}.pdf", page_count=2) for i in range(15)]
+        api.add_paths([str(p) for p in pdfs], recursive=False)
+        deadline = time.time() + 5.0
+        while time.time() < deadline:
+            st = api.get_state()
+            if all(x["source_page_count"] == 2 for x in st["items"]):
+                break
+            time.sleep(0.05)
+
+        api.update_settings({"printer_name": "Shared Office Printer", "page_warn_threshold": 500})
+        assert api.settings.pipeline_print is False
+
+        dispatched = []
+
+        class _MockBackend:
+            name = "Mock"
+
+            def print_subjob(self, sub_job, printer_name, timeout_sec=300.0):
+                dispatched.append(sub_job)
+                return PrintJobResult(sub_job.index, self.name, True, 1.0)
+
+        with patch("fastprint.webui.bridge.select_print_backend", return_value=_MockBackend()):
+            assert api.start_print() is True
+            assert done_event.wait(timeout=10.0)
+
+        assert len(dispatched) == 1
+        assert len(dispatched[0].source_item_ids) == 15
+        assert dispatched[0].total_pdf_pages == 30
+        bc = [payload for name, payload in events if name == "batchComplete"][-1]
+        assert bc["success_count"] == 15
+        assert bc["failed_count"] == 0
+    finally:
+        api.shutdown()
+
+
+def test_background_preconvert_reuses_cached_results_on_print(tmp_path: Path):
+    paths = get_app_paths(override_data_dir=tmp_path / "data")
+    done_event = threading.Event()
+    events: list[tuple[str, dict]] = []
+
+    def _emit(name, payload):
+        events.append((name, payload))
+        if name == "batchComplete":
+            done_event.set()
+
+    api = FastPrintApi(
+        paths=paths,
+        emitter=_emit,
+        defer_startup_probe=False,
+        enable_bg_preconvert=True,
+        preconvert_debounce_s=0.05,
+    )
+    try:
+        img = tmp_path / "photo.png"
+        Image.new("RGB", (200, 150), (240, 240, 250)).save(img)
+        xl = tmp_path / "sheet.xlsx"
+        xl.write_bytes(b"fake-xlsx")
+        wd = tmp_path / "doc.docx"
+        wd.write_bytes(b"fake-docx")
+
+        convert_calls: list[str] = []
+        calls_lock = threading.Lock()
+        real_convert = api.converter.convert
+
+        class _FakeOffice:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return None
+
+            def abort(self):
+                return None
+
+        def _fake_convert(src, file_type, options, session=None, password=None, password_candidates=None):
+            if file_type in (FileType.EXCEL, FileType.WORD):
+                with calls_lock:
+                    convert_calls.append(Path(src).name)
+                cache_path = api.converter._compute_cache_path(Path(src), file_type, options)
+                make_pdf(cache_path, page_count=1)
+                from fastprint.converter import ConversionResult
+
+                return ConversionResult(Path(src), cache_path, 1, from_cache=False, elapsed_ms=1.0)
+            with calls_lock:
+                convert_calls.append(Path(src).name)
+            return real_convert(src, file_type, options, session=session, password=password, password_candidates=password_candidates)
+
+        with (
+            patch.object(api.converter, "create_office_session", return_value=_FakeOffice()),
+            patch.object(api.converter, "convert", side_effect=_fake_convert),
+        ):
+            api.add_paths([str(img), str(xl), str(wd)], recursive=False)
+            deadline = time.time() + 5.0
+            while time.time() < deadline:
+                st = api.get_state()
+                if all(it["status"] == "ready" for it in st["items"]):
+                    break
+                time.sleep(0.05)
+
+            assert all(it["status"] == "ready" for it in api.get_state()["items"])
+            assert sorted(convert_calls) == ["doc.docx", "photo.png", "sheet.xlsx"]
+
+            api.update_settings({"printer_name": "Shared LAN Printer"})
+            convert_calls.clear()
+
+            dispatched = []
+
+            class _MockBackend:
+                name = "Mock"
+
+                def print_subjob(self, sub_job, printer_name, timeout_sec=300.0):
+                    dispatched.append(sub_job)
+                    return PrintJobResult(sub_job.index, self.name, True, 1.0)
+
+            with patch("fastprint.webui.bridge.select_print_backend", return_value=_MockBackend()):
+                assert api.start_print() is True
+                assert done_event.wait(timeout=5.0)
+
+            assert convert_calls == []
+            assert len(dispatched) == 1
+            assert len(dispatched[0].source_item_ids) == 3
+    finally:
+        api.shutdown()
+
+
+def test_print_converts_excel_and_word_in_parallel(tmp_path: Path):
+    paths = get_app_paths(override_data_dir=tmp_path / "data")
+    done_event = threading.Event()
+    events: list[tuple[str, dict]] = []
+
+    def _emit(name, payload):
+        events.append((name, payload))
+        if name == "batchComplete":
+            done_event.set()
+
+    api = FastPrintApi(paths=paths, emitter=_emit, defer_startup_probe=False, enable_bg_preconvert=False)
+    try:
+        xl = tmp_path / "a.xlsx"
+        xl.write_bytes(b"fake-xlsx")
+        wd = tmp_path / "b.docx"
+        wd.write_bytes(b"fake-docx")
+        api.add_paths([str(xl), str(wd)], recursive=False)
+        api.update_settings({"printer_name": "Shared LAN Printer"})
+
+        barrier = threading.Barrier(2, timeout=3.0)
+        both_concurrent = False
+
+        class _FakeOffice:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return None
+
+            def abort(self):
+                return None
+
+        def _fake_convert(src, file_type, options, session=None, password=None, password_candidates=None):
+            nonlocal both_concurrent
+            # If Excel and Word ran sequentially, this barrier would time out!
+            barrier.wait()
+            both_concurrent = True
+            cache_path = api.converter._compute_cache_path(Path(src), file_type, options)
+            make_pdf(cache_path, page_count=1)
+            from fastprint.converter import ConversionResult
+
+            return ConversionResult(Path(src), cache_path, 1, from_cache=False, elapsed_ms=1.0)
+
+        dispatched = []
+
+        class _MockBackend:
+            name = "Mock"
+
+            def print_subjob(self, sub_job, printer_name, timeout_sec=300.0):
+                dispatched.append(sub_job)
+                return PrintJobResult(sub_job.index, self.name, True, 1.0)
+
+        with (
+            patch.object(api.converter, "create_office_session", return_value=_FakeOffice()),
+            patch.object(api.converter, "convert", side_effect=_fake_convert),
+            patch("fastprint.webui.bridge.select_print_backend", return_value=_MockBackend()),
+        ):
+            assert api.start_print() is True
+            assert done_event.wait(timeout=5.0)
+
+        assert both_concurrent is True
+        assert len(dispatched) == 1
+        assert len(dispatched[0].source_item_ids) == 2
+    finally:
+        api.shutdown()

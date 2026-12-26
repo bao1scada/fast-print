@@ -13,6 +13,8 @@
     watch_active: false,
     printing: false,
     paused: false,
+    estimated_subjobs: 0,
+    preconverting_count: 0,
   };
   let selectedId = null;
   let searchText = "";
@@ -106,6 +108,24 @@
         : known > 0
           ? `~${estSheets} tờ giấy • ${state.settings.paper_size || "A4"} • ${isDuplex ? "2 mặt" : "1 mặt"} • ${copies} bản`
           : `${state.settings.paper_size || "A4"} • ${isDuplex ? "2 mặt" : "1 mặt"} • Bấm In để đếm chính xác`;
+
+    const counterHint = document.getElementById("counter-hint");
+    if (counterHint) {
+      const preCount = Number(state.preconverting_count || 0);
+      const estJobs = Number(state.estimated_subjobs || 0);
+      const isMerged = (state.settings.dispatch_mode || "merged") === "merged";
+      if (preCount > 0 && !state.printing) {
+        counterHint.textContent = `Đang chuẩn bị sẵn (${preCount} tệp)...`;
+        counterHint.className = "counter-hint";
+        counterHint.hidden = false;
+      } else if (isMerged && estJobs > 1) {
+        counterHint.textContent = `⚠ Sẽ tách thành ${estJobs} lệnh in (có file ghi đè khác cài đặt)`;
+        counterHint.className = "counter-hint warn";
+        counterHint.hidden = false;
+      } else {
+        counterHint.hidden = true;
+      }
+    }
 
     const btnPrint = document.getElementById("btn-print");
     const titleEl = document.getElementById("print-btn-title");
@@ -436,6 +456,9 @@
       updateCountersAndButtons();
     });
     window.FPBridge.on("logLine", (d) => appendLog(d.level, d.message));
+    window.FPBridge.on("warnNotice", (d) => {
+      if (d && d.message) showWarn(d.message);
+    });
     window.FPBridge.on("progress", (p) => {
       document.getElementById("progress-box").hidden = false;
       document.getElementById("progress-stage").textContent = p.stage || "";

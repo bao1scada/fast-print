@@ -1,10 +1,10 @@
-# Hướng Dẫn Sử Dụng FastPrint — In Tài Liệu Nhanh (v2.0.0 WebView2)
+# Hướng Dẫn Sử Dụng FastPrint — In Tài Liệu Nhanh (v2.1.0 WebView2)
 
 > Tài liệu hướng dẫn chi tiết kiểu "cầm tay chỉ việc" — bản plain-text đi kèm ngay cạnh `FastPrint.exe` nằm tại [`HUONG_DAN_SU_DUNG.txt`](HUONG_DAN_SU_DUNG.txt).
 
 ## 1. Giới thiệu & Yêu cầu hệ thống
 
-**FastPrint v2.0.0** sử dụng giao diện 2 cột tối giản trên nền **Microsoft Edge WebView2**, giúp bạn in hàng chục đến hàng trăm tài liệu hỗn hợp (**PDF, Excel, Word, Hình ảnh**) chỉ với **1 lần bấm**, kèm xem trước tờ giấy sắc nét có phóng to/thu nhỏ, mở khóa PDF mật khẩu, in 2 mặt thủ công và tự động in qua **Watch Folder**.
+**FastPrint v2.1.0** sử dụng giao diện 2 cột tối giản trên nền **Microsoft Edge WebView2**, giúp bạn in hàng chục đến hàng trăm tài liệu hỗn hợp (**PDF, Excel, Word, Hình ảnh**) chỉ với **1 lần bấm**, mặc định gửi **1 lệnh in duy nhất** để chống chen lệnh trên máy in dùng chung qua mạng, tự **chuyển sẵn ngầm song song** (PDF/Ảnh/Excel/Word ưu tiên thấp) để bấm là in nhanh, kèm xem trước tờ giấy sắc nét có phóng to/thu nhỏ, mở khóa PDF mật khẩu, in 2 mặt thủ công và **Watch Folder gom lô**.
 
 | Hạng mục | Yêu cầu |
 | :--- | :--- |
@@ -70,7 +70,7 @@
 
 ### Bước 4: Cài đặt chung & Ghi đè riêng từng file
 - **Cài đặt chung (`[Cài đặt]` ở đáy cột trái):** gồm 4 tab (**In ấn chung**, **Excel & Tài liệu**, **Gộp lệnh & An toàn**, **Hệ thống & Nhật ký**), có **ô tìm kiếm lọc tức thì xuyên suốt mọi tab**, kèm **Xuất cấu hình / Nhập cấu hình / Đặt lại mặc định**.
-  - **Gộp 1 lệnh in siêu tốc (mặc định):** giữ chặt thứ tự, tự tách cụm liên tiếp khi có file ghi đè cấu hình phần cứng khác, tự chèn **trang trắng** sau file lẻ khi in 2 mặt gộp.
+  - **Gộp 1 lệnh in siêu tốc (mặc định — chống chen lệnh máy in dùng chung):** tự chuyển sẵn ngầm song song (Ảnh/PDF + Excel + Word), mặc định **TẮT** *In gối đầu / cuốn chiếu* để luôn đẩy đúng 1 lệnh in duy nhất, giữ chặt thứ tự, tự tách cụm liên tiếp khi có file ghi đè cấu hình phần cứng khác (có cảnh báo trên giao diện), tự chèn **trang trắng** sau file lẻ khi in 2 mặt gộp.
   - **Excel:** mặc định **TẮT** *Tự căn vừa 1 trang ngang* (giữ nguyên 100% Page Setup gốc); tùy chọn *Tất cả sheet hiển thị* hoặc *Chỉ sheet đầu / đang mở*.
   - **In 2 mặt thủ công (Manual Duplex):** bật trong `In ấn chung` nếu máy in không có bộ đảo mặt tự động.
 - **Ghi đè riêng từng file:** chuột phải → **Cấu hình riêng cho file** → chỉnh số bản, khổ giấy, mặt in, hướng, tỷ lệ, màu sắc, khoảng trang; có nút **`Trước` / `Sau`** để chỉnh liên tiếp nhiều file và **`Dùng cấu hình chung`** để xóa ghi đè.
@@ -87,7 +87,7 @@
 ## 5. Chế độ Watch Folder & Khay hệ thống (System Tray)
 
 1. Chọn sẵn **Máy in đích** và cấu hình in chung.
-2. Bấm **`Watch Folder: TẮT`** ở đáy cột trái → chọn thư mục → tùy chọn *Quét cả các thư mục con* → chỉnh *Chờ file ổn định* (mặc định `2.5s`) → bấm **`Bắt đầu theo dõi`**.
+2. Bấm **`Watch Folder: TẮT`** ở đáy cột trái → chọn thư mục → tùy chọn *Quét cả các thư mục con* → chỉnh *Chờ file ổn định* (mặc định `2.5s`) → bấm **`Bắt đầu theo dõi`**. Watch Folder tự đợi hết đợt thả file rồi **gom toàn bộ thành 1 lệnh in duy nhất** để tránh lẫn giấy trên máy in dùng chung.
 3. Tự động phân loại:
    - Thành công → **`Da_In/`** (tự thêm ngày giờ nếu trùng tên — không in trùng).
    - Lỗi → **`Loi/`** kèm **`<tên_file>.error.txt`**.

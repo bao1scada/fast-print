@@ -107,9 +107,9 @@
       keywords: "gop lenh rieng le dispatch mode merged per file",
     },
     {
-      key: "pipeline_print", tab: "batch", label: "In gối đầu (ra trang đầu nhanh hơn)",
-      hint: "Vừa chuyển đổi các file phía sau vừa đẩy cụm đã sẵn sàng ra máy in, vẫn giữ đúng thứ tự", type: "checkbox",
-      keywords: "goi dau pipeline song song toc do trang dau",
+      key: "pipeline_print", tab: "batch", label: "In gối đầu / cuốn chiếu (Chỉ dùng cho máy in cá nhân)",
+      hint: "Cảnh báo: tính năng này tách lô lớn thành nhiều lệnh in rời để ra trang đầu sớm hơn — trên máy in dùng chung qua mạng có thể bị người khác chen lệnh làm lẫn giấy tờ. Mặc định TẮT để luôn gửi 1 lệnh duy nhất.", type: "checkbox",
+      keywords: "goi dau cuon chieu pipeline song song toc do trang dau may in chung chen lenh",
     },
     {
       key: "print_engine", tab: "batch", label: "Động cơ đẩy lệnh in",

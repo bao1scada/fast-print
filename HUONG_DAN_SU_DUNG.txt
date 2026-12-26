@@ -1,13 +1,15 @@
 ================================================================================
-       HƯỚNG DẪN SỬ DỤNG FASTPRINT — IN TÀI LIỆU NHANH (v2.0.0 WebView2)
+       HƯỚNG DẪN SỬ DỤNG FASTPRINT — IN TÀI LIỆU NHANH (v2.1.0 WebView2)
                     Tài liệu cầm tay chỉ việc cho người dùng
 ================================================================================
 
-Chào bạn! FastPrint v2.0.0 sở hữu giao diện 2 cột tối giản, hiện đại trên nền
+Chào bạn! FastPrint v2.1.0 sở hữu giao diện 2 cột tối giản, hiện đại trên nền
 Microsoft Edge WebView2, giúp bạn in hàng chục đến hàng trăm tài liệu hỗn hợp
-(PDF, Excel, Word, Hình ảnh) CHỈ VỚI 1 LẦN BẤM — giữ đúng thứ tự, xem trước
-tờ giấy rõ nét có lề máy in, hỗ trợ mở khóa PDF mật khẩu, in 2 mặt thủ công và
-tự động in qua Watch Folder.
+(PDF, Excel, Word, Hình ảnh) CHỈ VỚI 1 LẦN BẤM — mặc định gửi ĐÚNG 1 LỆNH IN
+DUY NHẤT (chống người khác chen lệnh trên máy in mạng dùng chung), tự chuyển
+sẵn ngầm song song (Ảnh/PDF + Excel + Word ưu tiên thấp để không giật lag),
+giữ đúng thứ tự, xem trước tờ giấy rõ nét có lề máy in, hỗ trợ mở khóa PDF
+mật khẩu, in 2 mặt thủ công và tự động gom lô in qua Watch Folder.
 
 
 ================================================================================
