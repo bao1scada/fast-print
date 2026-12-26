@@ -297,3 +297,144 @@ def test_excel_and_word_real_com_copy_temp_and_dummy_password(tmp_path: Path):
     assert Path(doc_calls[0][0]).resolve() != src_doc.resolve()  # copied to temp!
     assert "PasswordDocument" in doc_calls[0][1]
     assert fake_wd.quit_called == 1
+
+
+def test_excel_skips_file_validation_before_every_open(tmp_path: Path):
+    """Ensure FileValidation=1 (msoFileValidationSkip) is set before EVERY Open call."""
+    from fastprint.converter import OfficeSession
+
+    src1 = tmp_path / "a.xls"
+    src2 = tmp_path / "b.xls"
+    src1.write_bytes(b"xls1")
+    src2.write_bytes(b"xls2")
+    wb = _FakeWorkbook([_FakeSheet("S1", visible=-1, rows=2, cols=2)], active_sheet=None)
+    wb.ActiveSheet = wb.Worksheets[0]
+    seen_fv = []
+
+    class FakeExcelApp:
+        def __init__(self):
+            self.FileValidation = 0
+            self.Workbooks = self
+
+        def Open(self, path, **kwargs):
+            seen_fv.append(self.FileValidation)
+            # Simulate Excel resetting FileValidation to default (0) after Open
+            self.FileValidation = 0
+            return wb
+
+        def Quit(self):
+            pass
+
+    session = OfficeSession(excel_factory=FakeExcelApp, com_init=lambda: None, com_uninit=lambda: None)
+    with session:
+        session.convert_excel_to_pdf(src1, tmp_path / "o1.pdf", ConversionOptions())
+        session.convert_excel_to_pdf(src2, tmp_path / "o2.pdf", ConversionOptions())
+
+    assert seen_fv == [1, 1]
+
+
+def test_excel_ofv_block_retries_repair_then_protected_view_and_friendly_error(tmp_path: Path):
+    from fastprint.converter import OfficeSession
+
+    ofv_msg = (
+        "(-2147352567, 'Exception occurred.', "
+        "(0, 'Microsoft Excel', 'Office has detected a problem with this file. "
+        "To help protect your computer this file cannot be opened.', 'xlmain11.chm', 0, -2146827284), None)"
+    )
+    src = tmp_path / "7292799D.xls"
+    src.write_bytes(b"legacy xls")
+    wb = _FakeWorkbook([_FakeSheet("S1", visible=-1, rows=2, cols=2)], active_sheet=None)
+    wb.ActiveSheet = wb.Worksheets[0]
+
+    # Case 1: Normal Open raises OFV -> CorruptLoad=1 succeeds
+    open_kwargs_seen = []
+
+    class RepairSucceedsApp:
+        def __init__(self):
+            self.FileValidation = 0
+            self.Workbooks = self
+
+        def Open(self, path, **kwargs):
+            open_kwargs_seen.append((self.FileValidation, kwargs.get("CorruptLoad")))
+            if kwargs.get("CorruptLoad") == 1:
+                return wb
+            raise RuntimeError(ofv_msg)
+
+        def Quit(self):
+            pass
+
+    with OfficeSession(excel_factory=RepairSucceedsApp, com_init=lambda: None, com_uninit=lambda: None) as s:
+        s.convert_excel_to_pdf(src, tmp_path / "r1.pdf", ConversionOptions())
+    assert open_kwargs_seen == [(1, None), (1, 1)]
+    assert (tmp_path / "r1.pdf").is_file()
+
+    # Case 2: Both Open and CorruptLoad=1 fail -> ProtectedViewWindows.Open().Edit() succeeds
+    pvw_opened = []
+
+    class _FakePVW:
+        def Edit(self):
+            return wb
+
+        def Close(self):
+            pass
+
+    class _FakePVWColl:
+        def Open(self, path):
+            pvw_opened.append(path)
+            return _FakePVW()
+
+    class PVWSucceedsApp:
+        def __init__(self):
+            self.FileValidation = 0
+            self.Workbooks = self
+            self.ProtectedViewWindows = _FakePVWColl()
+
+        def Open(self, path, **kwargs):
+            raise RuntimeError(ofv_msg)
+
+        def Quit(self):
+            pass
+
+    with OfficeSession(excel_factory=PVWSucceedsApp, com_init=lambda: None, com_uninit=lambda: None) as s:
+        s.convert_excel_to_pdf(src, tmp_path / "r2.pdf", ConversionOptions())
+    assert len(pvw_opened) == 1
+    assert (tmp_path / "r2.pdf").is_file()
+
+    # Case 3: All attempts fail -> friendly Vietnamese OFV error (NOT misclassified as password error)
+    class AllFailApp:
+        def __init__(self):
+            self.FileValidation = 0
+            self.Workbooks = self
+            self.ProtectedViewWindows = None
+
+        def Open(self, path, **kwargs):
+            raise RuntimeError(ofv_msg)
+
+        def Quit(self):
+            pass
+
+    with OfficeSession(excel_factory=AllFailApp, com_init=lambda: None, com_uninit=lambda: None) as s:
+        with pytest.raises(ConversionError, match="Office File Validation") as exc_info:
+            s.convert_excel_to_pdf(src, tmp_path / "r3.pdf", ConversionOptions())
+        assert "mật khẩu" not in str(exc_info.value).lower()
+
+
+def test_copy_unblocked_temp_strips_motw_on_windows(tmp_path: Path):
+    import sys
+    from fastprint.converter import _copy_unblocked_temp
+
+    src = tmp_path / "erp.xls"
+    src.write_bytes(b"fake xls bytes")
+    dest = tmp_path / "temp_erp.xls"
+
+    if sys.platform.startswith("win"):
+        try:
+            with open(f"{src}:Zone.Identifier", "w", encoding="utf-8") as fh:
+                fh.write("[ZoneTransfer]\r\nZoneId=3\r\n")
+        except OSError:
+            pytest.skip("Filesystem does not support NTFS alternate data streams")
+
+    _copy_unblocked_temp(src, dest)
+    assert dest.read_bytes() == b"fake xls bytes"
+    if sys.platform.startswith("win"):
+        assert not os.path.exists(f"{dest}:Zone.Identifier")

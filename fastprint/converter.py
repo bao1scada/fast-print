@@ -28,6 +28,8 @@ _EXCEL_LANDSCAPE = 2
 _EXCEL_CALC_MANUAL = -4135
 _EXCEL_QUALITY_STANDARD = 0
 _EXCEL_QUALITY_MINIMUM = 1
+_EXCEL_CORRUPT_LOAD_REPAIR = 1
+_MSO_FILE_VALIDATION_SKIP = 1
 _WORD_EXPORT_PDF = 17
 _MARGIN_POINTS_NARROW = 18.0  # 0.25 inch
 
@@ -230,9 +232,49 @@ def _apply_excel_sheet_selection_and_export(wb: Any, dest_pdf: Path, options: Co
     _export_excel_pdf(export_target, dest_str, options)
 
 
+def _copy_unblocked_temp(src: Path, dest: Path) -> None:
+    """Sao chép nội dung file sang thư mục tạm, không mang theo luồng Mark-of-the-Web (Zone.Identifier)."""
+    shutil.copyfile(src, dest)
+    if sys.platform.startswith("win"):
+        try:
+            os.remove(f"{dest}:Zone.Identifier")
+        except OSError:
+            pass
+
+
+def _is_office_file_validation_error(exc: Exception) -> bool:
+    low = str(exc).lower()
+    if any(tok in low for tok in ("password", "mật khẩu", "encrypted")):
+        return False
+    return any(
+        tok in low
+        for tok in (
+            "detected a problem with this file",
+            "file validation",
+            "protected view",
+            "cannot be opened",
+        )
+    )
+
+
+def _set_skip_file_validation(excel_app: Any) -> None:
+    """Bỏ qua Office File Validation trước MỖI lần Workbooks.Open (Excel tự reset sau mỗi lần mở)."""
+    try:
+        excel_app.FileValidation = _MSO_FILE_VALIDATION_SKIP
+    except Exception:
+        pass
+
+
 def _friendly_office_error(kind: str, src: Path, exc: Exception) -> str:
     text = str(exc)
     low = text.lower()
+    if _is_office_file_validation_error(exc):
+        return (
+            f"Microsoft {kind} chặn mở '{src.name}' do kiểm tra bảo mật Office File Validation "
+            "(thường gặp với file .xls cũ xuất từ hệ thống ERP/hải quan). "
+            "Hãy lưu lại file sang định dạng .xlsx hoặc thêm thư mục chứa file vào "
+            "Excel → Options → Trust Center → Trusted Locations."
+        )
     if "password" in low or "mật khẩu" in low or "encrypted" in low or "0x800a03ec" in low or "5408" in low:
         return f"File {kind} '{src.name}' có mật khẩu bảo vệ — vui lòng gỡ mật khẩu trước khi in."
     if "corrupt" in low or "damaged" in low or "format" in low:
@@ -401,15 +443,54 @@ class OfficeSession:
         wb = None
         with tempfile.TemporaryDirectory(prefix="fp_xl_") as tmp_dir:
             temp_src = Path(tmp_dir) / src.name
-            shutil.copy2(src, temp_src)
+            _copy_unblocked_temp(src, temp_src)
             try:
-                wb = excel_app.Workbooks.Open(
-                    str(temp_src),
-                    ReadOnly=True,
-                    UpdateLinks=0,
-                    IgnoreReadOnlyRecommended=True,
-                    Password=_DUMMY_PASSWORD,
-                )
+                _set_skip_file_validation(excel_app)
+                try:
+                    wb = excel_app.Workbooks.Open(
+                        str(temp_src),
+                        ReadOnly=True,
+                        UpdateLinks=0,
+                        IgnoreReadOnlyRecommended=True,
+                        Password=_DUMMY_PASSWORD,
+                    )
+                except Exception as open_exc:
+                    if not _is_office_file_validation_error(open_exc):
+                        raise
+                    logger.warning(
+                        "Excel chặn '%s' do Office File Validation — thử mở lại với chế độ sửa file (CorruptLoad=Repair).",
+                        src.name,
+                    )
+                    _set_skip_file_validation(excel_app)
+                    try:
+                        wb = excel_app.Workbooks.Open(
+                            str(temp_src),
+                            ReadOnly=True,
+                            UpdateLinks=0,
+                            IgnoreReadOnlyRecommended=True,
+                            Password=_DUMMY_PASSWORD,
+                            CorruptLoad=_EXCEL_CORRUPT_LOAD_REPAIR,
+                        )
+                    except Exception as repair_exc:
+                        logger.warning(
+                            "Chế độ CorruptLoad=Repair chưa mở được '%s' (%s) — thử qua ProtectedViewWindows.",
+                            src.name,
+                            repair_exc,
+                        )
+                        pvw = None
+                        try:
+                            pvw_coll = getattr(excel_app, "ProtectedViewWindows", None)
+                            if pvw_coll is None:
+                                raise open_exc
+                            pvw = pvw_coll.Open(str(temp_src))
+                            wb = pvw.Edit()
+                        except Exception:
+                            if pvw is not None:
+                                try:
+                                    pvw.Close()
+                                except Exception:
+                                    pass
+                            raise open_exc
                 _apply_excel_sheet_selection_and_export(wb, dest_pdf, options)
                 if not dest_pdf.is_file() or dest_pdf.stat().st_size == 0:
                     raise ConversionError(f"Excel không tạo được file PDF cho '{src.name}'.")
@@ -431,7 +512,7 @@ class OfficeSession:
         doc = None
         with tempfile.TemporaryDirectory(prefix="fp_wd_") as tmp_dir:
             temp_src = Path(tmp_dir) / src.name
-            shutil.copy2(src, temp_src)
+            _copy_unblocked_temp(src, temp_src)
             try:
                 doc = word_app.Documents.Open(
                     str(temp_src),
