@@ -7,6 +7,7 @@ import shutil
 import tempfile
 import time
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -197,21 +198,55 @@ class WatchFolderProcessor:
             image_orientation=settings.orientation,
         )
 
+        use_warm = bool(getattr(self._converter, "has_warm_pool", False))
         needs_office = any(detect_file_type(p) in (FileType.EXCEL, FileType.WORD) for p in ready)
-        office_ctx = self._converter.create_office_session() if needs_office else None
+        office_ctx = self._converter.create_office_session() if (needs_office and not use_warm) else None
         backend = self._backend_provider()
 
         try:
             session = office_ctx.__enter__() if office_ctx is not None else None
-            for idx, fpath in enumerate(ready):
-                ftype = detect_file_type(fpath)
-                if ftype is None:
-                    self._tracked.pop(fpath, None)
-                    events.append(WatchEvent(fpath, False, None, f"Định dạng không được hỗ trợ: {fpath.name}"))
-                    continue
-                try:
-                    logger.info("Watch Folder bắt đầu chuẩn bị: %s", fpath.name)
-                    conv_res = self._converter.convert(fpath, ftype, conv_opts, session=session)
+            if use_warm:
+                typed_ready: list[tuple[int, Path, FileType | None]] = [
+                    (idx, fpath, detect_file_type(fpath)) for idx, fpath in enumerate(ready)
+                ]
+                results_by_idx: dict[int, tuple[ConversionResult | None, Exception | None, str]] = {}
+                xl_ready = [(idx, fp) for idx, fp, ft in typed_ready if ft == FileType.EXCEL]
+                other_ready = [(idx, fp, ft) for idx, fp, ft in typed_ready if ft != FileType.EXCEL]
+
+                def _convert_excel_item(idx_fp: tuple[int, Path]) -> tuple[int, ConversionResult | None, Exception | None, str]:
+                    idx, fp = idx_fp
+                    try:
+                        logger.info("Watch Folder bắt đầu chuẩn bị: %s", fp.name)
+                        return idx, self._converter.convert(fp, FileType.EXCEL, conv_opts, session=None), None, ""
+                    except Exception as exc:
+                        return idx, None, exc, traceback.format_exc()
+
+                if xl_ready:
+                    xl_workers = min(max(1, int(getattr(settings, "excel_workers", 3) or 3)), len(xl_ready))
+                    with ThreadPoolExecutor(max_workers=xl_workers, thread_name_prefix="FastPrint-WatchXL") as xl_pool:
+                        for idx, res, exc, tb_text in xl_pool.map(_convert_excel_item, xl_ready):
+                            results_by_idx[idx] = (res, exc, tb_text)
+
+                for idx, fp, ft in other_ready:
+                    if ft is None:
+                        continue
+                    try:
+                        logger.info("Watch Folder bắt đầu chuẩn bị: %s", fp.name)
+                        res = self._converter.convert(fp, ft, conv_opts, session=None)
+                        results_by_idx[idx] = (res, None, "")
+                    except Exception as exc:
+                        results_by_idx[idx] = (None, exc, traceback.format_exc())
+
+                for idx, fpath, ftype in typed_ready:
+                    if ftype is None:
+                        self._tracked.pop(fpath, None)
+                        events.append(WatchEvent(fpath, False, None, f"Định dạng không được hỗ trợ: {fpath.name}"))
+                        continue
+                    conv_res, conv_exc, tb_text = results_by_idx[idx]
+                    if conv_exc is not None or conv_res is None:
+                        logger.exception("Watch Folder LỖI chuyển đổi '%s': %s", fpath.name, conv_exc)
+                        events.append(self._move_to_error(fpath, str(conv_exc), tb_text))
+                        continue
                     item_id = f"watch-{idx}-{fpath.name}"
                     item = QueueItem(
                         id=item_id,
@@ -224,10 +259,32 @@ class WatchFolderProcessor:
                     )
                     converted_items.append(item)
                     item_meta[item_id] = (fpath, conv_res)
-                except Exception as exc:
-                    tb_text = traceback.format_exc()
-                    logger.exception("Watch Folder LỖI chuyển đổi '%s': %s", fpath.name, exc)
-                    events.append(self._move_to_error(fpath, str(exc), tb_text))
+            else:
+                for idx, fpath in enumerate(ready):
+                    ftype = detect_file_type(fpath)
+                    if ftype is None:
+                        self._tracked.pop(fpath, None)
+                        events.append(WatchEvent(fpath, False, None, f"Định dạng không được hỗ trợ: {fpath.name}"))
+                        continue
+                    try:
+                        logger.info("Watch Folder bắt đầu chuẩn bị: %s", fpath.name)
+                        conv_res = self._converter.convert(fpath, ftype, conv_opts, session=session)
+                        item_id = f"watch-{idx}-{fpath.name}"
+                        item = QueueItem(
+                            id=item_id,
+                            path=fpath,
+                            file_type=ftype,
+                            checked=True,
+                            status=FileStatus.READY,
+                            converted_pdf=conv_res.pdf_path,
+                            source_page_count=conv_res.page_count,
+                        )
+                        converted_items.append(item)
+                        item_meta[item_id] = (fpath, conv_res)
+                    except Exception as exc:
+                        tb_text = traceback.format_exc()
+                        logger.exception("Watch Folder LỖI chuyển đổi '%s': %s", fpath.name, exc)
+                        events.append(self._move_to_error(fpath, str(exc), tb_text))
         finally:
             if office_ctx is not None:
                 office_ctx.__exit__(None, None, None)

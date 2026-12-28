@@ -10,6 +10,7 @@ from typing import Sequence
 
 from pypdf import PdfReader, PdfWriter
 
+from fastprint.cover_pages import render_batch_cover_pdf
 from fastprint.models import (
     BatchPlan,
     DispatchMode,
@@ -22,6 +23,7 @@ from fastprint.models import (
     resolve_effective_config,
 )
 from fastprint.page_ranges import PageRangeError, parse_page_range
+from fastprint.pdf_fast import fast_pdf_info, fast_pdf_merge, fast_pdf_non_blank_indices
 
 logger = logging.getLogger("fastprint.planner")
 
@@ -39,10 +41,12 @@ class _ResolvedEntry:
 
 
 def _read_page_count(pdf_path: Path) -> int:
-    reader = PdfReader(str(pdf_path))
-    if reader.is_encrypted:
+    count, pwd_req = fast_pdf_info(pdf_path)
+    if pwd_req:
+        reader = PdfReader(str(pdf_path))
         reader.decrypt("")
-    return len(reader.pages)
+        return len(reader.pages)
+    return count
 
 
 def _write_merged_run(
@@ -50,11 +54,12 @@ def _write_merged_run(
     subjob_index: int,
     output_dir: Path,
     duplex_blank_padding: bool,
+    cover_pdf: Path | None = None,
 ) -> PrintSubJob:
     hw = entries[0].effective.hardware
 
-    # Zero-copy fast path: single full-page document that doesn't need inter-copy duplex blank padding
-    if len(entries) == 1:
+    # Zero-copy fast path: single full-page document that doesn't need inter-copy duplex blank padding or cover sheet
+    if len(entries) == 1 and cover_pdf is None:
         entry = entries[0]
         is_full_identity = entry.selected_pages == list(range(entry.total_source_pages))
         needs_copy_padding = (
@@ -75,52 +80,28 @@ def _write_merged_run(
                 label=entry.item.path.name,
             )
 
-    writer = PdfWriter()
-    blank_pages_added = 0
-    total_pdf_pages = 0
-
     # Flatten (entry, copy_idx) so we know precisely when another copy/document follows
     expanded: list[_ResolvedEntry] = []
     for entry in entries:
         for _ in range(entry.effective.copies):
             expanded.append(entry)
 
-    # Cache opened readers per item inside this run
-    readers: dict[str, PdfReader] = {}
-    try:
-        for pos, entry in enumerate(expanded):
-            item_id = entry.item.id
-            if item_id not in readers:
-                rd = PdfReader(str(entry.item.converted_pdf))
-                if rd.is_encrypted:
-                    rd.decrypt("")
-                readers[item_id] = rd
-            reader = readers[item_id]
-
-            last_w, last_h = 595.28, 841.89
-            for p_idx in entry.selected_pages:
-                page = reader.pages[p_idx]
-                writer.add_page(page)
-                last_w = float(page.mediabox.width)
-                last_h = float(page.mediabox.height)
-                total_pdf_pages += 1
-
-            is_last_copy = pos == len(expanded) - 1
-            if (
-                hw.duplex != DuplexMode.SIMPLEX
-                and duplex_blank_padding
-                and (len(entry.selected_pages) % 2 == 1)
-                and not is_last_copy
-            ):
-                writer.add_blank_page(width=last_w, height=last_h)
-                blank_pages_added += 1
-                total_pdf_pages += 1
-    finally:
-        readers.clear()
+    ops: list[tuple[Path, list[int], bool]] = []
+    if cover_pdf is not None:
+        add_cover_blank = hw.duplex != DuplexMode.SIMPLEX and duplex_blank_padding
+        ops.append((Path(cover_pdf), [0], add_cover_blank))
+    for pos, entry in enumerate(expanded):
+        is_last_copy = pos == len(expanded) - 1
+        add_blank = (
+            hw.duplex != DuplexMode.SIMPLEX
+            and duplex_blank_padding
+            and (len(entry.selected_pages) % 2 == 1)
+            and not is_last_copy
+        )
+        ops.append((Path(entry.item.converted_pdf), entry.selected_pages, add_blank))
 
     out_pdf = Path(output_dir) / f"subjob_{subjob_index:03d}.pdf"
-    with open(out_pdf, "wb") as f:
-        writer.write(f)
+    total_pdf_pages, blank_pages_added = fast_pdf_merge(ops, out_pdf)
 
     source_ids = [e.item.id for e in entries]
     if len(entries) == 1:
@@ -151,15 +132,8 @@ def _write_single_entry(
     if is_full_identity:
         out_pdf = src_pdf
     else:
-        reader = PdfReader(str(src_pdf))
-        if reader.is_encrypted:
-            reader.decrypt("")
-        writer = PdfWriter()
-        for p_idx in entry.selected_pages:
-            writer.add_page(reader.pages[p_idx])
         out_pdf = Path(output_dir) / f"file_{subjob_index:03d}.pdf"
-        with open(out_pdf, "wb") as f:
-            writer.write(f)
+        fast_pdf_merge([(src_pdf, entry.selected_pages, False)], out_pdf)
 
     return PrintSubJob(
         index=subjob_index,
@@ -211,9 +185,16 @@ def build_batch_plan(
         total_src = it.source_page_count if (it.source_page_count and it.source_page_count > 0) else _read_page_count(src_pdf)
         effective = resolve_effective_config(global_settings, it.override)
         try:
-            selected = parse_page_range(effective.page_range_mode, effective.page_range_custom, total_src)
+            selected = parse_page_range(
+                effective.page_range_mode,
+                effective.page_range_custom,
+                total_src,
+                reverse=global_settings.reverse_order,
+            )
         except PageRangeError as exc:
             raise BatchPlanError(f"Khoảng trang không hợp lệ ở '{it.path.name}': {exc}") from exc
+        if global_settings.skip_blank_pages:
+            selected = fast_pdf_non_blank_indices(src_pdf, selected)
         entries.append(
             _ResolvedEntry(
                 item=it,
@@ -230,12 +211,42 @@ def build_batch_plan(
 
     if global_settings.dispatch_mode == DispatchMode.MERGED:
         # Partition consecutive runs with identical HardwarePrintProfile preserving exact order!
+        max_per_job = max(0, int(getattr(global_settings, "max_pages_per_job", 0) or 0))
         runs: list[list[_ResolvedEntry]] = []
+        run_pages: list[int] = []
         for entry in entries:
-            if runs and runs[-1][0].effective.hardware == entry.effective.hardware:
+            entry_pages = len(entry.selected_pages) * entry.effective.copies
+            same_hw = bool(runs and runs[-1][0].effective.hardware == entry.effective.hardware)
+            exceeds_cap = bool(max_per_job > 0 and runs and (run_pages[-1] + entry_pages) > max_per_job)
+            if same_hw and not exceeds_cap:
                 runs[-1].append(entry)
+                run_pages[-1] += entry_pages
             else:
                 runs.append([entry])
+                run_pages.append(entry_pages)
+
+        cover_path: Path | None = None
+        if getattr(global_settings, "cover_sheet", False) and runs:
+            first_hw = runs[0][0].effective.hardware
+            duplex_labels = {
+                DuplexMode.SIMPLEX: "1 mặt",
+                DuplexMode.DUPLEX_LONG: "2 mặt (lật cạnh dài)",
+                DuplexMode.DUPLEX_SHORT: "2 mặt (lật cạnh ngắn)",
+            }
+            est_content_sheets = (
+                math.ceil(total_logical_pages / 2)
+                if first_hw.duplex != DuplexMode.SIMPLEX
+                else total_logical_pages
+            )
+            cover_path = render_batch_cover_pdf(
+                out_dir / "cover_sheet.pdf",
+                paper_size=first_hw.paper_size,
+                printer_name=global_settings.printer_name,
+                file_names=[e.item.path.name for e in entries],
+                total_logical_pages=total_logical_pages,
+                estimated_sheets=est_content_sheets + 1,
+                duplex_label=duplex_labels.get(first_hw.duplex, ""),
+            )
 
         for idx, run in enumerate(runs):
             sub_jobs.append(
@@ -244,6 +255,7 @@ def build_batch_plan(
                     subjob_index=idx,
                     output_dir=out_dir,
                     duplex_blank_padding=global_settings.duplex_blank_padding,
+                    cover_pdf=(cover_path if idx == 0 else None),
                 )
             )
     else:

@@ -11,8 +11,20 @@
     {
       key: "paper_size", tab: "print", label: "Khổ giấy mặc định",
       hint: "Áp dụng cho mọi file chưa ghi đè riêng", type: "select",
-      options: [{ value: "A4", label: "A4 (210 × 297 mm)" }, { value: "A5", label: "A5 (148 × 210 mm)" }],
-      keywords: "kho giay a4 a5 paper size",
+      options: [
+        { value: "A4", label: "A4 (210 × 297 mm)" },
+        { value: "A5", label: "A5 (148 × 210 mm)" },
+        { value: "A3", label: "A3 (297 × 420 mm)" },
+        { value: "Letter", label: "Letter (215.9 × 279.4 mm)" },
+      ],
+      keywords: "kho giay a4 a5 a3 letter paper size",
+    },
+    {
+      key: "paper_bin", tab: "print", label: "Khay giấy (Tray / Bin)",
+      hint: "Để trống = dùng khay mặc định của máy in (danh sách đọc trực tiếp từ driver)", type: "select",
+      options: [{ value: "", label: "Mặc định của máy in" }],
+      dynamicBins: true,
+      keywords: "khay giay tray bin source paper source",
     },
     {
       key: "copies", tab: "print", label: "Số bản in",
@@ -46,12 +58,13 @@
     },
     {
       key: "scale", tab: "print", label: "Tỷ lệ in",
-      hint: "Fit to Page giúp tránh cắt mép khi in PDF lệch khổ", type: "select",
+      hint: "Shrink chỉ thu nhỏ trang quá khổ (giữ nguyên trang nhỏ); Fit luôn căn đầy trang", type: "select",
       options: [
         { value: "fit", label: "Vừa trang (Fit to Page)" },
+        { value: "shrink", label: "Chỉ thu nhỏ trang quá khổ (Shrink)" },
         { value: "actual", label: "Giữ kích thước gốc (Actual Size)" },
       ],
-      keywords: "ty le scale fit actual vua trang goc",
+      keywords: "ty le scale fit shrink actual vua trang thu nho goc",
     },
     {
       key: "color", tab: "print", label: "Chế độ màu sắc",
@@ -64,13 +77,25 @@
     },
     {
       key: "page_range_mode", tab: "print", label: "Khoảng trang mặc định",
-      hint: "Chọn in tất cả, chỉ trang đầu hoặc tùy chỉnh", type: "select",
+      hint: "Chọn in tất cả, chỉ trang đầu, lẻ/chẵn hoặc tùy chỉnh", type: "select",
       options: [
         { value: "all", label: "Tất cả trang" },
         { value: "first", label: "Chỉ trang đầu" },
+        { value: "odd", label: "Chỉ trang lẻ (1, 3, 5...)" },
+        { value: "even", label: "Chỉ trang chẵn (2, 4, 6...)" },
         { value: "custom", label: "Tùy chỉnh (vd: 1-3, 5)" },
       ],
-      keywords: "khoang trang page range tat ca dau tuy chinh",
+      keywords: "khoang trang page range tat ca dau le chan odd even tuy chinh",
+    },
+    {
+      key: "reverse_order", tab: "print", label: "Đảo ngược thứ tự trang (Reverse Order)",
+      hint: "Hữu ích với máy in ra giấy ngửa mặt để đỡ phải xếp lại", type: "checkbox",
+      keywords: "dao nguoc reverse order thu tu trang",
+    },
+    {
+      key: "skip_blank_pages", tab: "print", label: "Tự động bỏ qua trang trắng",
+      hint: "Phát hiện nhanh trang trắng thừa ở cuối Excel/Word/PDF để tiết kiệm giấy", type: "checkbox",
+      keywords: "trang trang blank skip bo qua tiet kiem giay",
     },
     {
       key: "page_range_custom", tab: "print", label: "Trang tùy chỉnh",
@@ -98,6 +123,17 @@
       keywords: "excel nhanh fast export publishing pdf toc do",
     },
     {
+      key: "excel_workers", tab: "excel", label: "Excel: Số tiến trình chuyển đổi song song",
+      hint: "Chạy nhiều Excel nền giữ ấm cùng lúc giúp chuyển lô Excel nhanh gấp ~3× trước khi gộp 1 lệnh in duy nhất", type: "select",
+      options: [
+        { value: "1", label: "1 tiến trình (tiết kiệm RAM)" },
+        { value: "2", label: "2 tiến trình" },
+        { value: "3", label: "3 tiến trình (Khuyên dùng — nhanh gấp ~3×)" },
+        { value: "4", label: "4 tiến trình (máy RAM ≥ 16 GB)" },
+      ],
+      keywords: "excel song song workers tien trinh toc do nhanh parallel com",
+    },
+    {
       key: "dispatch_mode", tab: "batch", label: "Chế độ đẩy lệnh in",
       hint: "Gộp 1 lệnh in siêu tốc giúp giữ chặt thứ tự, tránh chen lệnh LAN", type: "select",
       options: [
@@ -105,6 +141,16 @@
         { value: "per_file", label: "In từng file riêng lẻ" },
       ],
       keywords: "gop lenh rieng le dispatch mode merged per file",
+    },
+    {
+      key: "cover_sheet", tab: "batch", label: "In tờ bìa phân cách lô in (chống lẫn giấy máy in chung)",
+      hint: "Chèn 1 tờ phiếu ghi tên máy/thời gian/danh sách file vào đầu lệnh in gộp (tự đệm mặt sau khi in 2 mặt)", type: "checkbox",
+      keywords: "to bia phan cach cover sheet separator chong lan may in chung",
+    },
+    {
+      key: "wait_printer_idle", tab: "batch", label: "Chờ máy in trống hàng đợi rồi mới đẩy lệnh",
+      hint: "Kiểm tra Windows Spooler trước khi in — đợi lệnh của người khác xong rồi đẩy trọn lô 1 lần", type: "checkbox",
+      keywords: "cho may in trong hang doi spooler wait idle chen lenh",
     },
     {
       key: "pipeline_print", tab: "batch", label: "In gối đầu / cuốn chiếu (Chỉ dùng cho máy in cá nhân)",
@@ -125,6 +171,21 @@
       key: "duplex_blank_padding", tab: "batch", label: "Tự chèn trang trắng sau file lẻ (2 mặt gộp)",
       hint: "Giúp trang 1 của file tiếp theo luôn bắt đầu ở mặt trước tờ giấy mới", type: "checkbox",
       keywords: "trang trang blank padding 2 mat file le",
+    },
+    {
+      key: "max_pages_per_job", tab: "batch", label: "Giới hạn tối đa trang mỗi lệnh in (0 = không tách)",
+      hint: "Dùng cho máy in cũ ít RAM dễ báo Memory Full khi gộp >200 trang", type: "number", min: 0, max: 50000,
+      keywords: "gioi han trang max pages job ram split tach cum",
+    },
+    {
+      key: "gdi_dpi", tab: "batch", label: "Độ phân giải dự phòng Win32 GDI (DPI)",
+      hint: "Chỉ áp dụng khi dùng động cơ dự phòng Win32 GDI", type: "select",
+      options: [
+        { value: "150", label: "150 DPI (Siêu nhanh — nháp)" },
+        { value: "200", label: "200 DPI (Cân bằng — khuyên dùng)" },
+        { value: "300", label: "300 DPI (Sắc nét — chữ nhỏ / mã vạch)" },
+      ],
+      keywords: "dpi do phan giai gdi chat luong toc do",
     },
     {
       key: "page_warn_threshold", tab: "batch", label: "Ngưỡng hỏi xác nhận trước khi in (trang)",
@@ -157,6 +218,7 @@
   let activeTab = "print";
   let draft = {};
   let onSaved = null;
+  let availableBins = [];
 
   function renderTabs(searchQuery) {
     const nav = document.getElementById("settings-tabs");
@@ -228,8 +290,21 @@
           opt.textContent = o.label;
           sel.appendChild(opt);
         });
-        sel.value = draft[f.key] ?? f.options[0].value;
-        sel.addEventListener("change", () => { draft[f.key] = sel.value; });
+        sel.value = String(draft[f.key] ?? f.options[0].value);
+        sel.addEventListener("change", () => {
+          draft[f.key] = f.key === "gdi_dpi" ? parseInt(sel.value, 10) || 200 : sel.value;
+        });
+        if (f.dynamicBins && Array.isArray(availableBins) && availableBins.length > 0) {
+          availableBins.forEach((bn) => {
+            if (![...sel.options].some((o) => o.value === bn)) {
+              const opt = document.createElement("option");
+              opt.value = bn;
+              opt.textContent = bn;
+              sel.appendChild(opt);
+            }
+          });
+          sel.value = String(draft[f.key] ?? "");
+        }
         ctrlWrap.appendChild(sel);
       } else if (f.type === "checkbox") {
         const lbl = document.createElement("label");
@@ -284,6 +359,16 @@
     renderBody("");
     modal.hidden = false;
     setTimeout(() => search.focus(), 40);
+    if (window.FPBridge && typeof window.FPBridge.call === "function" && currentSettings.printer_name) {
+      window.FPBridge.call("get_printer_capabilities", currentSettings.printer_name)
+        .then((caps) => {
+          if (caps && Array.isArray(caps.bins)) {
+            availableBins = caps.bins;
+            if (!modal.hidden) renderBody(search.value);
+          }
+        })
+        .catch(() => {});
+    }
   }
 
   function close() {

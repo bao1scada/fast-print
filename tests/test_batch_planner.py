@@ -36,7 +36,7 @@ def test_merged_simplex_homogeneous(tmp_path: Path):
     f2 = make_pdf(tmp_path / "b.pdf", 3)
     plan = build_batch_plan(
         [_item("1", f1, 2), _item("2", f2, 3)],
-        PrintSettings(dispatch_mode=DispatchMode.MERGED, duplex=DuplexMode.SIMPLEX),
+        PrintSettings(dispatch_mode=DispatchMode.MERGED, duplex=DuplexMode.SIMPLEX, cover_sheet=False),
         tmp_path / "out",
     )
     assert len(plan.sub_jobs) == 1
@@ -54,7 +54,7 @@ def test_merged_duplex_pads_odd_pages_between_docs(tmp_path: Path):
     f3 = make_pdf(tmp_path / "d3.pdf", 1)
     plan = build_batch_plan(
         [_item("1", f1, 3), _item("2", f2, 2), _item("3", f3, 1)],
-        PrintSettings(dispatch_mode=DispatchMode.MERGED, duplex=DuplexMode.DUPLEX_LONG, duplex_blank_padding=True),
+        PrintSettings(dispatch_mode=DispatchMode.MERGED, duplex=DuplexMode.DUPLEX_LONG, duplex_blank_padding=True, cover_sheet=False),
         tmp_path / "out",
     )
     assert len(plan.sub_jobs) == 1
@@ -75,6 +75,7 @@ def test_merged_duplex_odd_page_multi_copy_no_bleed_no_double_multiply(tmp_path:
             duplex=DuplexMode.DUPLEX_LONG,
             copies=2,
             duplex_blank_padding=True,
+            cover_sheet=False,
         ),
         tmp_path / "out",
     )
@@ -99,7 +100,7 @@ def test_merged_mixed_hardware_overrides_preserve_exact_order(tmp_path: Path):
         _item("3", f3, 1, FileOverride(paper_size=PaperSize.A5)),
         _item("4", f4, 1),
     ]
-    plan = build_batch_plan(items, PrintSettings(dispatch_mode=DispatchMode.MERGED, paper_size=PaperSize.A4), tmp_path / "out")
+    plan = build_batch_plan(items, PrintSettings(dispatch_mode=DispatchMode.MERGED, paper_size=PaperSize.A4, cover_sheet=False), tmp_path / "out")
     assert len(plan.sub_jobs) == 3
     assert plan.sub_jobs[0].source_item_ids == ["1", "2"]
     assert plan.sub_jobs[0].hardware.paper_size == PaperSize.A4
@@ -116,7 +117,7 @@ def test_merged_copies_and_range_override_stays_single_subjob(tmp_path: Path):
         _item("1", f1, 4, FileOverride(page_range_mode=PageRangeMode.CUSTOM, page_range_custom="1, 3", copies=3)),
         _item("2", f2, 2),
     ]
-    plan = build_batch_plan(items, PrintSettings(dispatch_mode=DispatchMode.MERGED, duplex=DuplexMode.SIMPLEX), tmp_path / "out")
+    plan = build_batch_plan(items, PrintSettings(dispatch_mode=DispatchMode.MERGED, duplex=DuplexMode.SIMPLEX, cover_sheet=False), tmp_path / "out")
     assert len(plan.sub_jobs) == 1
     assert plan.sub_jobs[0].total_pdf_pages == 2 * 3 + 2  # 8
     assert plan.sub_jobs[0].engine_copies == 1
@@ -129,7 +130,7 @@ def test_per_file_mode_slices_and_uses_engine_copies(tmp_path: Path):
         _item("1", f1, 5, FileOverride(page_range_mode=PageRangeMode.CUSTOM, page_range_custom="2-4", copies=3)),
         _item("2", f2, 2),
     ]
-    plan = build_batch_plan(items, PrintSettings(dispatch_mode=DispatchMode.PER_FILE, duplex=DuplexMode.SIMPLEX), tmp_path / "out")
+    plan = build_batch_plan(items, PrintSettings(dispatch_mode=DispatchMode.PER_FILE, duplex=DuplexMode.SIMPLEX, cover_sheet=False), tmp_path / "out")
     assert len(plan.sub_jobs) == 2
     assert plan.sub_jobs[0].total_pdf_pages == 3
     assert plan.sub_jobs[0].engine_copies == 3
@@ -143,7 +144,7 @@ def test_duplex_without_padding_inserts_no_blanks(tmp_path: Path):
     f2 = make_pdf(tmp_path / "x2.pdf", 1)
     plan = build_batch_plan(
         [_item("1", f1, 3), _item("2", f2, 1)],
-        PrintSettings(dispatch_mode=DispatchMode.MERGED, duplex=DuplexMode.DUPLEX_LONG, duplex_blank_padding=False),
+        PrintSettings(dispatch_mode=DispatchMode.MERGED, duplex=DuplexMode.DUPLEX_LONG, duplex_blank_padding=False, cover_sheet=False),
         tmp_path / "out",
     )
     assert plan.sub_jobs[0].blank_pages_added == 0

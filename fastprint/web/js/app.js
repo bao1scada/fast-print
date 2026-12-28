@@ -21,6 +21,9 @@
   let filterType = "";
   let lastFailedIds = [];
   let confirmResolver = null;
+  let lastPrinterSig = "";
+  let logScrollRaf = 0;
+  let searchDebounce = 0;
 
   function showError(msg) {
     document.getElementById("error-text").textContent = msg;
@@ -32,17 +35,42 @@
     document.getElementById("warn-bar").hidden = false;
   }
 
-  function appendLog(level, message) {
-    const body = document.getElementById("log-body");
+  function scheduleLogScroll() {
+    const dr = document.getElementById("log-drawer");
+    if (dr && dr.classList.contains("collapsed")) return;
+    if (logScrollRaf) return;
+    logScrollRaf = requestAnimationFrame(() => {
+      logScrollRaf = 0;
+      const body = document.getElementById("log-body");
+      if (body) body.scrollTop = body.scrollHeight;
+    });
+  }
+
+  function makeLogNode(level, message) {
     const line = document.createElement("div");
     const lvl = (level || "INFO").toUpperCase();
     line.className = lvl === "ERROR" || lvl === "CRITICAL"
       ? "log-line-error"
       : lvl === "WARNING" ? "log-line-warn" : "log-line-info";
     line.textContent = message;
-    body.appendChild(line);
+    return line;
+  }
+
+  function appendLog(level, message) {
+    const body = document.getElementById("log-body");
+    body.appendChild(makeLogNode(level, message));
     while (body.childNodes.length > 300) body.removeChild(body.firstChild);
-    body.scrollTop = body.scrollHeight;
+    scheduleLogScroll();
+  }
+
+  function appendLogBatch(entries) {
+    if (!Array.isArray(entries) || entries.length === 0) return;
+    const body = document.getElementById("log-body");
+    const frag = document.createDocumentFragment();
+    entries.forEach((e) => frag.appendChild(makeLogNode(e.level, e.message)));
+    body.appendChild(frag);
+    while (body.childNodes.length > 300) body.removeChild(body.firstChild);
+    scheduleLogScroll();
   }
 
   function confirmDialog(title, text, okLabel) {
@@ -58,33 +86,43 @@
   function updatePrinterUI() {
     const sel = document.getElementById("printer-select");
     const current = state.settings.printer_name || "";
-    sel.innerHTML = "";
+    const sig = (state.printers || []).map((p) => `${p.name}|${p.is_default ? 1 : 0}`).join("\n");
     if (!state.printers || state.printers.length === 0) {
-      const opt = document.createElement("option");
-      opt.value = "";
-      opt.textContent = "(Không tìm thấy máy in)";
-      sel.appendChild(opt);
+      if (lastPrinterSig !== "__EMPTY__") {
+        lastPrinterSig = "__EMPTY__";
+        sel.innerHTML = "";
+        const opt = document.createElement("option");
+        opt.value = "";
+        opt.textContent = "(Không tìm thấy máy in)";
+        sel.appendChild(opt);
+      }
       document.getElementById("printer-status-text").textContent = "Chưa có máy in";
       document.getElementById("printer-status-dot").className = "status-dot error";
       return;
     }
 
-    state.printers.forEach((p) => {
-      const opt = document.createElement("option");
-      opt.value = p.name;
-      opt.textContent = p.is_default ? `${p.name} (Mặc định)` : p.name;
-      sel.appendChild(opt);
-    });
+    if (sig !== lastPrinterSig) {
+      lastPrinterSig = sig;
+      sel.innerHTML = "";
+      state.printers.forEach((p) => {
+        const opt = document.createElement("option");
+        opt.value = p.name;
+        opt.textContent = p.is_default ? `${p.name} (Mặc định)` : p.name;
+        sel.appendChild(opt);
+      });
+    }
     if (state.printers.some((p) => p.name === current)) sel.value = current;
     else sel.value = state.printers[0].name;
 
     const info = state.printers.find((p) => p.name === sel.value);
-    const stText = info ? info.status_text : "Sẵn sàng";
+    const baseText = info ? info.status_text : "Sẵn sàng";
+    const jobs = info && info.jobs_count ? info.jobs_count : 0;
+    const stText = jobs > 0 ? `${baseText} • ${jobs} lệnh chờ` : baseText;
     document.getElementById("printer-status-text").textContent = stText;
     const dot = document.getElementById("printer-status-dot");
-    if (/lỗi|hết|kẹt|ngoại tuyến/i.test(stText)) dot.className = "status-dot error";
-    else if (/tạm dừng|kiểm tra/i.test(stText)) dot.className = "status-dot warn";
-    else if (/đang in/i.test(stText)) dot.className = "status-dot busy";
+    if (/lỗi|hết|kẹt|ngoại tuyến/i.test(baseText)) dot.className = "status-dot error";
+    else if (/tạm dừng|kiểm tra/i.test(baseText)) dot.className = "status-dot warn";
+    else if (/đang in/i.test(baseText) || jobs > 0) dot.className = "status-dot busy";
     else dot.className = "status-dot";
   }
 
@@ -114,13 +152,27 @@
       const preCount = Number(state.preconverting_count || 0);
       const estJobs = Number(state.estimated_subjobs || 0);
       const isMerged = (state.settings.dispatch_mode || "merged") === "merged";
+      const isPipeline = Boolean(state.settings.pipeline_print);
+      const hasCover = Boolean(state.settings.cover_sheet);
+      const waitIdle = Boolean(state.settings.wait_printer_idle);
       if (preCount > 0 && !state.printing) {
         counterHint.textContent = `Đang chuẩn bị sẵn (${preCount} tệp)...`;
         counterHint.className = "counter-hint";
         counterHint.hidden = false;
+      } else if (!isMerged || isPipeline) {
+        counterHint.textContent = "⚠ Đang tách nhiều lệnh — máy in dùng chung có thể bị lẫn giấy";
+        counterHint.className = "counter-hint warn";
+        counterHint.hidden = false;
       } else if (isMerged && estJobs > 1) {
         counterHint.textContent = `⚠ Sẽ tách thành ${estJobs} lệnh in (có file ghi đè khác cài đặt)`;
         counterHint.className = "counter-hint warn";
+        counterHint.hidden = false;
+      } else if (hasCover || waitIdle) {
+        const guards = [];
+        if (hasCover) guards.push("tờ bìa");
+        if (waitIdle) guards.push("chờ spooler trống");
+        counterHint.textContent = `Gộp 1 lệnh an toàn • ${guards.join(" + ")}`;
+        counterHint.className = "counter-hint";
         counterHint.hidden = false;
       } else {
         counterHint.hidden = true;
@@ -282,10 +334,18 @@
       });
     });
 
-    // Toolbar
+    // Toolbar (instant client filter + debounced Python sync)
     document.getElementById("search-input").addEventListener("input", (e) => {
       searchText = e.target.value;
-      refreshState();
+      const needle = searchText.trim().toLowerCase();
+      const filtered = (state.items || []).filter((it) => {
+        if (filterType && it.file_type !== filterType) return false;
+        if (!needle) return true;
+        return (it.name || "").toLowerCase().includes(needle) || (it.path || "").toLowerCase().includes(needle);
+      });
+      window.FPQueue.render(filtered, selectedId);
+      clearTimeout(searchDebounce);
+      searchDebounce = setTimeout(refreshState, 150);
     });
     document.getElementById("filter-type").addEventListener("change", (e) => {
       filterType = e.target.value;
@@ -436,8 +496,53 @@
       document.getElementById("dropzone").hidden = true;
     });
 
+    // Global keyboard shortcuts
+    window.addEventListener("keydown", (e) => {
+      if (e.ctrlKey && e.key.toLowerCase() === "p") {
+        e.preventDefault();
+        if (!document.getElementById("btn-print").disabled) handlePrintOrStop();
+      } else if (e.ctrlKey && e.key.toLowerCase() === "o") {
+        e.preventDefault();
+        document.getElementById("btn-add-files").click();
+      } else if (e.ctrlKey && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        const s = document.getElementById("search-input");
+        s.focus();
+        s.select();
+      } else if (e.key === "Escape") {
+        window.FPQueue.closeMenus();
+        const modals = ["settings-modal", "item-modal", "watch-modal", "password-modal"];
+        for (const mid of modals) {
+          const el = document.getElementById(mid);
+          if (el && !el.hidden) { el.hidden = true; break; }
+        }
+      }
+    });
+
     // Python push events
     window.FPBridge.on("state", applyState);
+    window.FPBridge.on("statusPatched", (patch) => {
+      if (!patch) return;
+      if (Array.isArray(patch.items) && patch.items.length > 0) {
+        const map = new Map(patch.items.map((x) => [x.id, x]));
+        state.items.forEach((it) => {
+          const u = map.get(it.id);
+          if (u) {
+            if (u.source_page_count !== undefined) it.source_page_count = u.source_page_count;
+            if (u.password_required !== undefined) it.password_required = u.password_required;
+            if (u.status !== undefined) it.status = u.status;
+            if (u.error_message !== undefined) it.error_message = u.error_message;
+          }
+        });
+        window.FPQueue.patchItems(patch.items);
+      }
+      if (typeof patch.known_pages === "number") state.known_pages = patch.known_pages;
+      if (typeof patch.locked_count === "number") state.locked_count = patch.locked_count;
+      if (typeof patch.estimated_subjobs === "number") state.estimated_subjobs = patch.estimated_subjobs;
+      if (typeof patch.preconverting_count === "number") state.preconverting_count = patch.preconverting_count;
+      updateCountersAndButtons();
+    });
+    window.FPBridge.on("logBatch", appendLogBatch);
     window.FPBridge.on("itemsPatched", (patch) => {
       if (!patch || !Array.isArray(patch.items)) return;
       const map = new Map(patch.items.map((x) => [x.id, x]));
@@ -518,7 +623,7 @@
     window.FPQueue.init({
       onSelect: (id) => {
         selectedId = id;
-        window.FPQueue.render(state.items, selectedId);
+        window.FPQueue.setSelected(id);
         window.FPPreview.load(id, 1, false);
       },
       onOpenPreview: (id) => window.FPPreview.openModal(id),

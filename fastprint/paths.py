@@ -140,8 +140,33 @@ def unblock_zone_identifiers(roots: list[Path] | tuple[Path, ...]) -> int:
     return unblocked
 
 
+def to_long_path(path: Path | str) -> str:
+    """Chuẩn hóa đường dẫn dài Windows (\\\\?\\ và \\\\?\\UNC\\) khi >= 240 ký tự."""
+    raw = str(path)
+    if not sys.platform.startswith("win") or not raw:
+        return raw
+    if raw.startswith("\\\\?\\"):
+        return raw
+    if len(raw) < 240:
+        return raw
+    abs_path = os.path.abspath(raw)
+    if abs_path.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + abs_path[2:]
+    return "\\\\?\\" + abs_path
+
+
 def unblock_bundle_files(paths: AppPaths) -> int:
-    """Tự động gỡ cờ chặn tải mạng trên Windows khi chạy bản đóng gói (frozen)."""
+    """Tự động gỡ cờ chặn tải mạng trên Windows khi chạy bản đóng gói (có marker tránh quét lại mỗi lần mở)."""
     if not sys.platform.startswith("win") or not getattr(sys, "frozen", False):
         return 0
-    return unblock_zone_identifiers((paths.bundle_dir, paths.app_dir))
+    from fastprint import __version__
+
+    marker = paths.data_dir / f".zone_unblocked_{__version__}"
+    if marker.is_file():
+        return 0
+    count = unblock_zone_identifiers((paths.bundle_dir, paths.app_dir))
+    try:
+        marker.write_text(str(count), encoding="utf-8")
+    except OSError:
+        pass
+    return count

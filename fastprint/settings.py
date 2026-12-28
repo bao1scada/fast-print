@@ -61,22 +61,28 @@ def load_settings(path: Path) -> PrintSettings:
         return PrintSettings()
 
 
-def save_settings(settings: PrintSettings, path: Path) -> None:
-    """Ghi PrintSettings nguyên tử (ghi file tạm rồi os.replace)."""
+def atomic_write_text(path: Path, content: str, encoding: str = "utf-8") -> None:
+    """Ghi file text nguyên tử (file tạm + fsync + os.replace) tránh hỏng dữ liệu khi crash/mất điện."""
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps(settings.to_dict(), ensure_ascii=False, indent=2)
-    fd, tmp_name = tempfile.mkstemp(prefix=".settings_", suffix=".tmp", dir=str(target.parent))
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.stem}_", suffix=".tmp", dir=str(target.parent))
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(payload)
+        with os.fdopen(fd, "w", encoding=encoding) as f:
+            f.write(content)
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp_name, target)
-        logger.debug("Đã lưu cấu hình vào %s", target)
     except Exception:
         try:
             os.unlink(tmp_name)
         except OSError:
             pass
         raise
+
+
+def save_settings(settings: PrintSettings, path: Path) -> None:
+    """Ghi PrintSettings nguyên tử (ghi file tạm rồi os.replace)."""
+    target = Path(path)
+    payload = json.dumps(settings.to_dict(), ensure_ascii=False, indent=2)
+    atomic_write_text(target, payload, encoding="utf-8")
+    logger.debug("Đã lưu cấu hình vào %s", target)

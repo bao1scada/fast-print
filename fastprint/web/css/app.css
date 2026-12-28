@@ -731,7 +731,21 @@ button, input, select, textarea {
   border-bottom: 1px solid #f1f5f9;
   font-size: 12.5px;
   cursor: pointer;
+  contain: layout style paint;
   transition: background 0.08s;
+}
+
+.queue-vspacer {
+  position: relative;
+  width: 100%;
+}
+
+.queue-vcontent {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  will-change: transform;
 }
 
 .qrow:hover {

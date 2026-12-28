@@ -51,14 +51,21 @@ from fastprint.print_engine import print_subjob_manual_duplex, select_print_back
 from fastprint.printer_discovery import (
     PrinterInfo,
     get_default_printer_name,
+    get_printer_capabilities,
+    get_printer_health,
     list_printers,
     open_printer_properties,
     open_system_print_queue,
     print_test_page,
 )
 from fastprint.scanner import detect_file_type, filter_queue_items, scan_inputs, sort_queue_items
-from fastprint.settings import load_settings, save_settings
-from fastprint.sheet_preview import render_image_sheet_preview, render_pdf_sheet_preview
+from fastprint.settings import atomic_write_text, load_settings, save_settings
+from fastprint.sheet_preview import (
+    clear_preview_cache,
+    prefetch_pdf_sheet_preview,
+    render_image_sheet_preview,
+    render_pdf_sheet_preview,
+)
 from fastprint.watch_folder import WatchFolderProcessor
 
 logger = logging.getLogger("fastprint.webui")
@@ -174,6 +181,19 @@ def _is_pdf_already_ready(it: QueueItem) -> bool:
         return False
 
 
+def _safe_rmtree(path: Path, retries: int = 5, delay_s: float = 0.2) -> None:
+    for attempt in range(retries):
+        if not path.exists():
+            return
+        try:
+            shutil.rmtree(path)
+            return
+        except OSError:
+            if attempt < retries - 1:
+                time.sleep(delay_s * (attempt + 1))
+    shutil.rmtree(path, ignore_errors=True)
+
+
 def _open_path_with_shell(path: Path) -> bool:
     try:
         if sys.platform.startswith("win"):
@@ -198,7 +218,7 @@ class FastPrintApi:
         window_getter: Callable[[], Any] | None = None,
         defer_startup_probe: bool = True,
         enable_bg_preconvert: bool = True,
-        preconvert_debounce_s: float = 0.5,
+        preconvert_debounce_s: float = 0.2,
     ) -> None:
         self._lock = threading.RLock()
         self.paths = paths
@@ -206,7 +226,7 @@ class FastPrintApi:
         self._window_getter = window_getter or (lambda: None)
 
         self.settings: PrintSettings = load_settings(paths.settings_file)
-        self.converter = DocumentConverter(paths.cache_dir)
+        self.converter = DocumentConverter(paths.cache_dir, excel_workers=self.settings.excel_workers)
         self.password_store = PasswordStore()
         # Default True so the UI does not flash an "Office missing" banner before the background check completes.
         self.office_available: bool = True
@@ -225,7 +245,8 @@ class FastPrintApi:
         # Background eager pre-conversion (throttled, low-priority, 3 bounded lanes)
         self._enable_bg_preconvert = bool(enable_bg_preconvert)
         self._preconvert_debounce_s = max(0.0, float(preconvert_debounce_s))
-        self._preconvert_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="FastPrint-PreImg")
+        pre_workers = max(2, min(6, os.cpu_count() or 4))
+        self._preconvert_executor = ThreadPoolExecutor(max_workers=pre_workers, thread_name_prefix="FastPrint-PreImg")
         self._preconvert_generation: int = 0
         self._preconvert_timer: threading.Timer | None = None
         self._preconvert_pause = threading.Event()
@@ -265,6 +286,8 @@ class FastPrintApi:
 
     def _run_startup_probe(self) -> None:
         try:
+            self.converter.prune_stale_temp_dirs()
+            self.converter.prune_cache()
             self.refresh_printers()
             with self._lock:
                 need_default = bool(not self.settings.printer_name and self._printers)
@@ -307,6 +330,18 @@ class FastPrintApi:
             self._preconvert_executor.shutdown(wait=False, cancel_futures=True)
         except Exception as exc:
             logger.debug("Lỗi tắt bộ chuyển sẵn nền: %s", exc)
+        try:
+            self.converter.shutdown_warm_pool()
+        except Exception as exc:
+            logger.debug("Lỗi tắt phiên Office giữ ấm: %s", exc)
+        try:
+            self.converter.cleanup_session_unlocks()
+        except Exception as exc:
+            logger.debug("Lỗi xóa PDF giải mã tạm: %s", exc)
+        try:
+            clear_preview_cache()
+        except Exception as exc:
+            logger.debug("Lỗi giải phóng cache xem trước: %s", exc)
 
     # ---------- Internal Helpers ----------
 
@@ -423,6 +458,7 @@ class FastPrintApi:
                         "driver": p.driver,
                         "status": p.status,
                         "status_text": p.status_text,
+                        "jobs_count": getattr(p, "jobs_count", 0),
                     }
                     for p in self._printers
                 ],
@@ -485,9 +521,15 @@ class FastPrintApi:
                     "driver": p.driver,
                     "status": p.status,
                     "status_text": p.status_text,
+                    "jobs_count": getattr(p, "jobs_count", 0),
                 }
                 for p in printers
             ]
+
+    def get_printer_capabilities(self, printer_name: str = "") -> dict[str, Any]:
+        target = printer_name or self.settings.printer_name
+        caps = get_printer_capabilities(target)
+        return {"bins": list(caps.bins), "papers": list(caps.papers)}
 
     def open_printer_properties(self, printer_name: str = "") -> bool:
         target = printer_name or self.settings.printer_name
@@ -631,14 +673,37 @@ class FastPrintApi:
         if timer is not None:
             timer.cancel()
 
-    def _maybe_emit_preconvert_state(self, force: bool = False) -> None:
+    def _emit_status_patch(self, item_ids: list[str] | None = None, force: bool = False) -> None:
         now = time.monotonic()
         with self._lock:
-            if not force and (now - self._preconvert_last_emit) < 0.25:
+            if not force and (now - self._preconvert_last_emit) < 0.12:
                 return
             self._preconvert_last_emit = now
+            patched: list[dict[str, Any]] = []
+            for iid in (item_ids or []):
+                live = self._find_item(iid)
+                if live is None:
+                    continue
+                patched.append({
+                    "id": live.id,
+                    "source_page_count": live.source_page_count,
+                    "password_required": live.password_required,
+                    "status": live.status.value,
+                    "error_message": live.error_message,
+                })
+            known_pages, locked_count, estimated_subjobs = self._compute_totals_locked()
+            payload = {
+                "items": patched,
+                "known_pages": known_pages,
+                "locked_count": locked_count,
+                "estimated_subjobs": estimated_subjobs,
+                "preconverting_count": self._preconverting_count,
+            }
         if not self._shutdown:
-            self._emit_state()
+            self._emit("statusPatched", payload)
+
+    def _maybe_emit_preconvert_state(self, force: bool = False) -> None:
+        self._emit_status_patch(force=force)
 
     def _schedule_bg_preconvert(self) -> None:
         if not self._enable_bg_preconvert:
@@ -671,6 +736,36 @@ class FastPrintApi:
     def _unregister_office_session(self, session: Any) -> None:
         with self._office_lock:
             self._active_office_sessions.discard(session)
+
+    def _call_convert(
+        self,
+        fpath: Path,
+        ftype: FileType,
+        opts: ConversionOptions,
+        *,
+        session: Any = None,
+        password_candidates: list[str] | None = None,
+        priority: int = 0,
+    ) -> Any:
+        try:
+            return self.converter.convert(
+                fpath,
+                ftype,
+                opts,
+                session=session,
+                password_candidates=password_candidates,
+                priority=priority,
+            )
+        except TypeError as type_exc:
+            if "priority" not in str(type_exc):
+                raise
+            return self.converter.convert(
+                fpath,
+                ftype,
+                opts,
+                session=session,
+                password_candidates=password_candidates,
+            )
 
     def _bg_convert_one(
         self,
@@ -709,12 +804,13 @@ class FastPrintApi:
         conv_res = None
         conv_err: Exception | None = None
         try:
-            conv_res = self.converter.convert(
+            conv_res = self._call_convert(
                 fpath,
                 ftype,
                 opts,
                 session=session,
                 password_candidates=pwds,
+                priority=10,
             )
         except Exception as exc:
             conv_err = exc
@@ -741,7 +837,7 @@ class FastPrintApi:
                     if conv_err is not None:
                         self._preconvert_failed_ids.add(live.id)
                     live.status = FileStatus.PENDING
-        self._maybe_emit_preconvert_state(force=(self._preconverting_count == 0))
+        self._emit_status_patch([item_id], force=(self._preconverting_count == 0))
 
     def _start_bg_preconvert_run(self, generation: int) -> None:
         with self._lock:
@@ -780,6 +876,28 @@ class FastPrintApi:
         def _run_office_lane(ids: list[str], lane_name: str) -> None:
             if not ids or _should_stop():
                 return
+            if getattr(self.converter, "has_warm_pool", False):
+                if lane_name == "Excel":
+                    with self._lock:
+                        xl_workers = min(max(1, int(self.settings.excel_workers)), len(ids))
+                    with ThreadPoolExecutor(max_workers=xl_workers, thread_name_prefix="FastPrint-PreXL") as xl_pool:
+                        futs = []
+                        for iid in ids:
+                            if _should_stop():
+                                break
+                            futs.append(xl_pool.submit(self._bg_convert_one, iid, generation, None))
+                        for fut in futs:
+                            try:
+                                fut.result()
+                            except Exception as exc:
+                                logger.debug("Luồng chuyển sẵn %s dừng sớm: %s", lane_name, exc)
+                else:
+                    for iid in ids:
+                        if _should_stop():
+                            break
+                        self._bg_convert_one(iid, generation, session=None)
+                return
+
             office_ctx = self.converter.create_office_session(low_priority=True)
             session = None
             try:
@@ -1002,6 +1120,10 @@ class FastPrintApi:
             self._items.clear()
         if timer is not None:
             timer.cancel()
+        try:
+            clear_preview_cache()
+        except Exception:
+            pass
         return self._build_state()
 
     def update_item_override(self, item_id: str, override_data: dict[str, Any]) -> dict[str, Any]:
@@ -1084,7 +1206,7 @@ class FastPrintApi:
                 ],
             }
         target = Path(path)
-        target.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        atomic_write_text(target, json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         logger.info("Đã lưu hàng đợi (%d file) vào %s", len(payload["items"]), target)
         return target
 
@@ -1093,6 +1215,8 @@ class FastPrintApi:
         raw = json.loads(target.read_text(encoding="utf-8"))
         entries = raw.get("items", []) if isinstance(raw, dict) else []
         new_items: list[QueueItem] = []
+        pdf_targets: list[tuple[str, Path]] = []
+        should_preconvert = False
         for ent in entries:
             if not isinstance(ent, dict) or not ent.get("path"):
                 continue
@@ -1110,23 +1234,28 @@ class FastPrintApi:
                 checked=bool(ent.get("checked", True)),
                 override=ov,
             )
-            if ftype == FileType.PDF:
-                try:
-                    pdf_path, pages = self.converter.convert_pdf_check(
-                        it.path,
-                        password_candidates=self.password_store.get_candidates(it.path),
-                    )
-                    it.converted_pdf = pdf_path
-                    it.source_page_count = pages
-                except PdfPasswordRequiredError:
-                    it.password_required = True
-                except Exception as exc:
-                    it.status = FileStatus.ERROR
-                    it.error_message = str(exc)
             new_items.append(it)
+            if ftype == FileType.PDF:
+                pdf_targets.append((it.id, it.path))
+            elif ftype in (FileType.IMAGE, FileType.EXCEL, FileType.WORD):
+                should_preconvert = True
         with self._lock:
+            self._probe_generation += 1
+            generation = self._probe_generation
+            self._preconvert_failed_ids.clear()
             self._items = new_items
-        return self._emit_state()
+            should_probe = bool(pdf_targets and not self._shutdown)
+        state = self._emit_state()
+        if should_probe:
+            threading.Thread(
+                target=self._probe_pdfs_async,
+                args=(pdf_targets, generation),
+                daemon=True,
+                name="FastPrint-ProbeLoad",
+            ).start()
+        if should_preconvert:
+            self._schedule_bg_preconvert()
+        return state
 
     def save_queue_dialog(self) -> bool:
         win = self._get_window()
@@ -1256,6 +1385,17 @@ class FastPrintApi:
                 max_px=max_px,
             )
             res["file_name"] = snapshot_path.name
+            if res.get("page_count", 1) > res.get("page_index", 1):
+                prefetch_pdf_sheet_preview(
+                    Path(pdf_to_show),
+                    page_index=int(res["page_index"]) + 1,
+                    paper_size=eff.hardware.paper_size,
+                    orientation=eff.hardware.orientation,
+                    scale_mode=eff.hardware.scale,
+                    color_mode=eff.hardware.color,
+                    printer_name=printer,
+                    max_px=max_px,
+                )
             return res
         except PdfPasswordRequiredError:
             with self._lock:
@@ -1278,6 +1418,7 @@ class FastPrintApi:
                 merged.update(patch)
             self.settings = PrintSettings.from_dict(merged)
             save_settings(self.settings, self.paths.settings_file)
+            self.converter.set_excel_workers(self.settings.excel_workers)
 
             excel_changed = (
                 old_settings.excel_auto_fit != self.settings.excel_auto_fit
@@ -1312,6 +1453,7 @@ class FastPrintApi:
             keep_printer = self.settings.printer_name
             self.settings = PrintSettings(printer_name=keep_printer)
             save_settings(self.settings, self.paths.settings_file)
+            self.converter.set_excel_workers(self.settings.excel_workers)
             return self.settings.to_dict()
 
     def export_settings_dialog(self) -> bool:
@@ -1347,6 +1489,7 @@ class FastPrintApi:
         with self._lock:
             self.settings = loaded
             save_settings(self.settings, self.paths.settings_file)
+            self.converter.set_excel_workers(self.settings.excel_workers)
         return {"settings": loaded.to_dict()}
 
     # ---------- Logs, Diagnostics & Guide ----------
@@ -1416,6 +1559,10 @@ class FastPrintApi:
                     session.abort()
                 except Exception:
                     pass
+        try:
+            self.converter.abort_warm_pool()
+        except Exception:
+            pass
 
     def toggle_pause(self) -> bool:
         if self._pause_event.is_set():
@@ -1454,12 +1601,16 @@ class FastPrintApi:
         last_emit_ts = 0.0
         state_lock = self._lock
 
-        def _maybe_emit_state(force: bool = False) -> None:
+        def _maybe_emit_state(force: bool = False, item_ids: list[str] | None = None) -> None:
             nonlocal last_emit_ts
             now = time.monotonic()
-            if force or (now - last_emit_ts) >= 0.15:
+            if force:
                 last_emit_ts = now
                 self._emit_state()
+                return
+            if (now - last_emit_ts) >= 0.12:
+                last_emit_ts = now
+                self._emit_status_patch(item_ids=item_ids, force=True)
 
         def _is_office_uncached(it: QueueItem, settings_obj: PrintSettings) -> bool:
             if it.file_type not in (FileType.EXCEL, FileType.WORD):
@@ -1578,7 +1729,7 @@ class FastPrintApi:
                         if item:
                             item.status = FileStatus.PRINTING
                 self._emit("progress", {"stage": f"Đang in ({job_idx}/{max(job_idx, total_jobs_hint)}): {sub_job.label}", "done": job_idx - 1, "total": max(job_idx, total_jobs_hint)})
-                _maybe_emit_state()
+                _maybe_emit_state(item_ids=list(sub_job.source_item_ids))
                 try:
                     if settings.manual_duplex:
                         def _wait_flip(label: str) -> bool:
@@ -1740,7 +1891,6 @@ class FastPrintApi:
                                     next_hw != cur_hw
                                     or len(pending_run) >= 12
                                     or pending_pages >= 25
-                                    or _is_office_uncached(next_it, settings)
                                 ):
                                     should_flush = True
                             if should_flush and not _flush_pending():
@@ -1779,11 +1929,49 @@ class FastPrintApi:
                             "total": total_targets,
                         },
                     )
-                    _maybe_emit_state()
+                    _maybe_emit_state(item_ids=[item_obj.id])
 
-                def _run_print_office_lane(jobs: list[tuple[QueueItem, ConversionOptions, list[str]]]) -> None:
+                def _run_print_office_lane(
+                    jobs: list[tuple[QueueItem, ConversionOptions, list[str]]],
+                    lane_kind: str,
+                ) -> None:
                     if not jobs:
                         return
+                    if getattr(self.converter, "has_warm_pool", False):
+                        def _convert_one_warm(triple: tuple[QueueItem, ConversionOptions, list[str]]) -> None:
+                            item_obj, opts_obj, pwds_obj = triple
+                            if self._cancel_event.is_set():
+                                return
+                            with state_lock:
+                                item_obj.status = FileStatus.CONVERTING
+                                item_obj.error_message = ""
+                            _maybe_emit_state()
+                            try:
+                                res_obj = self._call_convert(
+                                    item_obj.path,
+                                    item_obj.file_type,
+                                    opts_obj,
+                                    session=None,
+                                    password_candidates=pwds_obj,
+                                    priority=0,
+                                )
+                                _record_done(item_obj, res_obj, None)
+                            except Exception as exc:
+                                _record_done(item_obj, None, exc)
+
+                        if lane_kind == "Excel" and len(jobs) > 1:
+                            xl_workers = min(max(1, int(settings.excel_workers)), len(jobs))
+                            with ThreadPoolExecutor(max_workers=xl_workers, thread_name_prefix="FastPrint-ConvXL") as xl_pool:
+                                futs = [xl_pool.submit(_convert_one_warm, triple) for triple in jobs]
+                                for fut in futs:
+                                    fut.result()
+                        else:
+                            for triple in jobs:
+                                if self._cancel_event.is_set():
+                                    break
+                                _convert_one_warm(triple)
+                        return
+
                     lane_ctx = self.converter.create_office_session()
                     lane_session = None
                     try:
@@ -1797,12 +1985,13 @@ class FastPrintApi:
                                 item_obj.error_message = ""
                             _maybe_emit_state()
                             try:
-                                res_obj = self.converter.convert(
+                                res_obj = self._call_convert(
                                     item_obj.path,
                                     item_obj.file_type,
                                     opts_obj,
                                     session=lane_session,
                                     password_candidates=pwds_obj,
+                                    priority=0,
                                 )
                                 _record_done(item_obj, res_obj, None)
                             except Exception as exc:
@@ -1822,11 +2011,21 @@ class FastPrintApi:
 
                 lane_threads: list[threading.Thread] = []
                 if excel_jobs:
-                    t_xl = threading.Thread(target=_run_print_office_lane, args=(excel_jobs,), daemon=True, name="FastPrint-ConvExcel")
+                    t_xl = threading.Thread(
+                        target=_run_print_office_lane,
+                        args=(excel_jobs, "Excel"),
+                        daemon=True,
+                        name="FastPrint-ConvExcel",
+                    )
                     lane_threads.append(t_xl)
                     t_xl.start()
                 if word_jobs:
-                    t_wd = threading.Thread(target=_run_print_office_lane, args=(word_jobs,), daemon=True, name="FastPrint-ConvWord")
+                    t_wd = threading.Thread(
+                        target=_run_print_office_lane,
+                        args=(word_jobs, "Word"),
+                        daemon=True,
+                        name="FastPrint-ConvWord",
+                    )
                     lane_threads.append(t_wd)
                     t_wd.start()
 
@@ -1924,8 +2123,60 @@ class FastPrintApi:
                 self._emit("logLine", {"level": "WARNING", "message": warn_msg})
                 self._emit("warnNotice", {"message": warn_msg})
 
+            # Pre-print printer health gate (skip warning if healthy or virtual/unavailable)
+            health = get_printer_health(settings.printer_name)
+            if not health.ok and health.warning:
+                ok = self._ask_confirm(
+                    f"Cảnh báo máy in ({health.status_text})",
+                    f"{health.warning}\nHàng đợi Windows hiện có {health.jobs_in_queue} lệnh.\n\nBạn vẫn muốn tiếp tục gửi lệnh in?",
+                    "Vẫn gửi in",
+                )
+                if not ok:
+                    cancelled = True
+                    return
+
+            # Wait for shared printer spooler queue to drain before dispatching our atomic merged job
+            if settings.wait_printer_idle:
+                wait_deadline = time.monotonic() + 120.0
+                waited = False
+                while True:
+                    if self._wait_if_paused():
+                        cancelled = True
+                        return
+                    h = get_printer_health(settings.printer_name)
+                    if h.jobs_in_queue <= 0:
+                        if waited:
+                            logger.info("Hàng đợi máy in '%s' đã trống — bắt đầu gửi trọn lô.", settings.printer_name)
+                        break
+                    if time.monotonic() >= wait_deadline:
+                        logger.warning(
+                            "Hết thời gian chờ hàng đợi máy in '%s' (%d lệnh còn lại) — tiến hành gửi lô in.",
+                            settings.printer_name,
+                            h.jobs_in_queue,
+                        )
+                        break
+                    waited = True
+                    self._emit(
+                        "progress",
+                        {
+                            "stage": f"Đang chờ máy in trống hàng đợi ({h.jobs_in_queue} lệnh đang in)...",
+                            "done": 0,
+                            "total": len(plan.sub_jobs),
+                        },
+                    )
+                    for _ in range(5):
+                        if self._cancel_event.is_set():
+                            cancelled = True
+                            return
+                        time.sleep(0.2)
+
             # Phase 3: Dispatch to Print Engine
-            backend = select_print_backend(self.paths, preferred=settings.print_engine)
+            backend = select_print_backend(
+                self.paths,
+                preferred=settings.print_engine,
+                gdi_dpi=settings.gdi_dpi,
+                collate=settings.collate,
+            )
             total_jobs = len(plan.sub_jobs)
             for idx, sub_job in enumerate(plan.sub_jobs, start=1):
                 if self._wait_if_paused():
@@ -1936,9 +2187,7 @@ class FastPrintApi:
             logger.exception("Lỗi tổng quát khi in: %s", exc)
             self._emit("logLine", {"level": "ERROR", "message": str(exc)})
         finally:
-            if not cancelled:
-                time.sleep(0.3)
-            shutil.rmtree(tmp_dir, ignore_errors=True)
+            _safe_rmtree(tmp_dir)
             with self._lock:
                 self._printing = False
                 self._preconvert_pause.clear()

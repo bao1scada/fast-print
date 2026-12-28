@@ -23,12 +23,17 @@ def test_defaults_match_spec():
     assert s.dispatch_mode == DispatchMode.MERGED
     assert s.paper_size == PaperSize.A4
     assert s.copies == 1
-    assert s.duplex == DuplexMode.SIMPLEX
+    assert s.duplex == DuplexMode.DUPLEX_SHORT
+    assert s.orientation == OrientationMode.PORTRAIT
     assert s.excel_auto_fit is False
     assert s.excel_sheet_mode == ExcelSheetMode.ALL_VISIBLE
+    assert s.excel_workers == 3
+    assert s.cover_sheet is True
+    assert s.wait_printer_idle is True
+    assert s.print_engine == "pdf_direct"
     assert s.duplex_blank_padding is True
     assert s.pipeline_print is False
-    assert s.settings_schema_version == 2
+    assert s.settings_schema_version == 3
     assert s.page_warn_threshold == 100
     assert s.sort_mode == SortMode.MANUAL
 

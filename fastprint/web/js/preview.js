@@ -172,6 +172,14 @@
     spin.hidden = false;
     note.hidden = true;
 
+    // Progressive modal preview: show already-loaded thumbnail immediately (zero white flash)
+    if (modalMode && img && img.src && !img.hidden) {
+      const bigImg = document.getElementById("preview-big");
+      if (bigImg && !bigImg.src) {
+        bigImg.src = img.src;
+      }
+    }
+
     try {
       const res = await window.FPBridge.call(
         "get_sheet_preview",
@@ -214,6 +222,7 @@
 
       if (!document.getElementById("preview-modal").hidden || modalMode) {
         const bigImg = document.getElementById("preview-big");
+        bigImg.style.transform = "";
         bigImg.onload = () => applyZoom();
         bigImg.src = res.data_url;
         document.getElementById("preview-modal-title").textContent = res.file_name || "Xem trước tờ giấy";
@@ -295,11 +304,25 @@
     const stage = document.getElementById("preview-stage");
     const bigImg = document.getElementById("preview-big");
 
-    // Ctrl + Mouse Wheel zoom around cursor
+    // Ctrl + Mouse Wheel zoom around cursor (rAF-coalesced)
+    let wheelRaf = 0;
+    let wheelDeltaAccum = 0;
+    let wheelLastX = 0;
+    let wheelLastY = 0;
     stage.addEventListener("wheel", (e) => {
       if (!e.ctrlKey) return;
       e.preventDefault();
-      stepZoom(e.deltaY < 0 ? 1 : -1, e.clientX, e.clientY);
+      wheelDeltaAccum += e.deltaY < 0 ? 1 : -1;
+      wheelLastX = e.clientX;
+      wheelLastY = e.clientY;
+      if (!wheelRaf) {
+        wheelRaf = requestAnimationFrame(() => {
+          const dir = wheelDeltaAccum >= 0 ? 1 : -1;
+          wheelDeltaAccum = 0;
+          wheelRaf = 0;
+          stepZoom(dir, wheelLastX, wheelLastY);
+        });
+      }
     }, { passive: false });
 
     // Double-click toggles between Fit and 200%
@@ -313,17 +336,30 @@
       }
     });
 
-    // Drag-to-pan when zoomed in (preserves image placement dragging when in Fit mode)
+    // Drag-to-pan when zoomed in (rAF-coalesced for 60 FPS)
+    let panRaf = 0;
+    let panLastX = 0;
+    let panLastY = 0;
     stage.addEventListener("pointerdown", (e) => {
       if (e.button !== 0 || zoomMode !== "custom") return;
       panState = { x: e.clientX, y: e.clientY, left: stage.scrollLeft, top: stage.scrollTop };
+      panLastX = e.clientX;
+      panLastY = e.clientY;
       stage.classList.add("panning");
       try { stage.setPointerCapture(e.pointerId); } catch {}
     });
     stage.addEventListener("pointermove", (e) => {
       if (!panState) return;
-      stage.scrollLeft = panState.left - (e.clientX - panState.x);
-      stage.scrollTop = panState.top - (e.clientY - panState.y);
+      panLastX = e.clientX;
+      panLastY = e.clientY;
+      if (!panRaf) {
+        panRaf = requestAnimationFrame(() => {
+          panRaf = 0;
+          if (!panState) return;
+          stage.scrollLeft = panState.left - (panLastX - panState.x);
+          stage.scrollTop = panState.top - (panLastY - panState.y);
+        });
+      }
     });
     const endPan = () => {
       if (!panState) return;
@@ -333,7 +369,7 @@
     stage.addEventListener("pointerup", endPan);
     stage.addEventListener("pointercancel", endPan);
 
-    // Drag image directly on sheet inside full-size modal ONLY in Fit mode
+    // Drag image directly on sheet inside full-size modal ONLY in Fit mode (GPU live transform)
     bigImg.addEventListener("pointerdown", (e) => {
       if (!isImage || zoomMode !== "fit") return;
       e.stopPropagation();
@@ -342,9 +378,12 @@
     });
     bigImg.addEventListener("pointermove", (e) => {
       if (!dragState) return;
+      const moveX = e.clientX - dragState.x;
+      const moveY = e.clientY - dragState.y;
+      bigImg.style.transform = `translate3d(${moveX}px, ${moveY}px, 0)`;
       const rect = bigImg.getBoundingClientRect();
-      const dx = (e.clientX - dragState.x) / Math.max(100, rect.width * 0.5);
-      const dy = (e.clientY - dragState.y) / Math.max(100, rect.height * 0.5);
+      const dx = moveX / Math.max(100, rect.width * 0.5);
+      const dy = moveY / Math.max(100, rect.height * 0.5);
       placement.offset_x = Math.max(-0.85, Math.min(0.85, dragState.ox + dx));
       placement.offset_y = Math.max(-0.85, Math.min(0.85, dragState.oy + dy));
       updateNav();
@@ -352,6 +391,7 @@
     bigImg.addEventListener("pointerup", async () => {
       if (!dragState) return;
       dragState = null;
+      bigImg.style.transform = "";
       await savePlacement();
     });
 

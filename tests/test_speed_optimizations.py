@@ -181,7 +181,11 @@ def test_batch_planner_zero_copy_fast_path_for_single_merged_file(tmp_path: Path
         source_page_count=4,
     )
     out_dir = tmp_path / "out"
-    plan = build_batch_plan([item], PrintSettings(dispatch_mode=DispatchMode.MERGED, copies=2), out_dir)
+    plan = build_batch_plan(
+        [item],
+        PrintSettings(dispatch_mode=DispatchMode.MERGED, copies=2, cover_sheet=False, duplex=DuplexMode.SIMPLEX),
+        out_dir,
+    )
     assert len(plan.sub_jobs) == 1
     sj = plan.sub_jobs[0]
     assert sj.pdf_path == src
@@ -385,7 +389,9 @@ def test_default_print_dispatches_single_atomic_job_even_over_12_files_and_25_pa
 
         assert len(dispatched) == 1
         assert len(dispatched[0].source_item_ids) == 15
-        assert dispatched[0].total_pdf_pages == 30
+        # 1 cover sheet + 1 duplex blank padding + 30 content pages = 32
+        assert dispatched[0].total_pdf_pages == 32
+        assert dispatched[0].blank_pages_added == 1
         bc = [payload for name, payload in events if name == "batchComplete"][-1]
         assert bc["success_count"] == 15
         assert bc["failed_count"] == 0

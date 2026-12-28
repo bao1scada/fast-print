@@ -9,16 +9,32 @@ class PageRangeError(ValueError):
     """Lỗi cú pháp hoặc phạm vi khoảng trang không hợp lệ."""
 
 
-def parse_page_range(mode: PageRangeMode, custom: str, total_pages: int) -> list[int]:
+def parse_page_range(
+    mode: PageRangeMode,
+    custom: str,
+    total_pages: int,
+    reverse: bool = False,
+) -> list[int]:
     """Trả về danh sách chỉ số trang 0-based giữ thứ tự xuất hiện đầu tiên và loại trùng."""
     if total_pages <= 0:
         raise PageRangeError("Tài liệu không có trang nào để in.")
 
     if mode == PageRangeMode.ALL:
-        return list(range(total_pages))
+        result = list(range(total_pages))
+        return list(reversed(result)) if reverse else result
 
     if mode == PageRangeMode.FIRST:
         return [0]
+
+    if mode == PageRangeMode.ODD:
+        result = list(range(0, total_pages, 2))
+        return list(reversed(result)) if reverse else result
+
+    if mode == PageRangeMode.EVEN:
+        result = list(range(1, total_pages, 2))
+        if not result:
+            raise PageRangeError("Tài liệu chỉ có 1 trang — không có trang chẵn nào để in.")
+        return list(reversed(result)) if reverse else result
 
     raw = (custom or "").strip()
     if not raw:
@@ -77,4 +93,4 @@ def parse_page_range(mode: PageRangeMode, custom: str, total_pages: int) -> list
 
     if not result:
         raise PageRangeError("Không có trang hợp lệ nào được chọn.")
-    return result
+    return list(reversed(result)) if reverse else result

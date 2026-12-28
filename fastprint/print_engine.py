@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import logging
+import queue
 import subprocess
 import sys
+import threading
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -21,6 +23,7 @@ from fastprint.models import (
     ScaleMode,
 )
 from fastprint.paths import AppPaths, locate_sumatra_pdf
+from fastprint.pdf_fast import PDFIUM_LOCK, fast_pdf_split_odd_even
 
 logger = logging.getLogger("fastprint.engine")
 
@@ -56,7 +59,12 @@ def build_sumatra_print_settings(hardware: HardwarePrintProfile, copies: int) ->
     """Xây chuỗi -print-settings chuẩn của SumatraPDF."""
     tokens: list[str] = []
 
-    tokens.append("fit" if hardware.scale == ScaleMode.FIT else "noscale")
+    if hardware.scale == ScaleMode.FIT:
+        tokens.append("fit")
+    elif hardware.scale == ScaleMode.SHRINK:
+        tokens.append("shrink")
+    else:
+        tokens.append("noscale")
 
     duplex_map = {
         DuplexMode.SIMPLEX: "simplex",
@@ -66,7 +74,16 @@ def build_sumatra_print_settings(hardware: HardwarePrintProfile, copies: int) ->
     tokens.append(duplex_map[hardware.duplex])
 
     tokens.append("color" if hardware.color == ColorMode.COLOR else "monochrome")
-    tokens.append(f"paper={hardware.paper_size.value}")
+    paper_map = {
+        PaperSize.A4: "A4",
+        PaperSize.A5: "A5",
+        PaperSize.A3: "A3",
+        PaperSize.LETTER: "letter",
+    }
+    tokens.append(f"paper={paper_map.get(hardware.paper_size, hardware.paper_size.value)}")
+
+    if hardware.paper_bin:
+        tokens.append(f"bin={hardware.paper_bin}")
 
     # Chỉ truyền portrait/landscape khi người dùng ép cứng; bỏ qua khi AUTO để tự xoay theo từng trang
     if hardware.orientation == OrientationMode.PORTRAIT:
@@ -160,9 +177,13 @@ class SumatraPDFBackend(PrintBackend):
 
 
 class Win32GDIBackend(PrintBackend):
-    """Động cơ dự phòng thuần Python: render PDF bằng pypdfium2 rồi vẽ qua Windows GDI/DEVMODE."""
+    """Động cơ dự phòng thuần Python: render-ahead pypdfium2 rồi vẽ qua Windows GDI/DEVMODE."""
 
     name = "Win32GDI"
+
+    def __init__(self, dpi: int = 200, collate: bool = True) -> None:
+        self.dpi = dpi if dpi in (150, 200, 300) else 200
+        self.collate = bool(collate)
 
     def print_subjob(
         self,
@@ -191,8 +212,9 @@ class Win32GDIBackend(PrintBackend):
         h_printer = None
         hdc = None
         try:
-            pdf_doc = pdfium.PdfDocument(str(sub_job.pdf_path))
-            page_count = len(pdf_doc)
+            with PDFIUM_LOCK:
+                pdf_doc = pdfium.PdfDocument(str(sub_job.pdf_path))
+                page_count = len(pdf_doc)
             if page_count <= 0:
                 raise PrintEngineError(f"File PDF '{sub_job.label}' không có trang nào.")
 
@@ -200,7 +222,13 @@ class Win32GDIBackend(PrintBackend):
             p_info = win32print.GetPrinter(h_printer, 2)
             devmode = p_info["pDevMode"]
 
-            devmode.PaperSize = win32con.DMPAPER_A4 if hw.paper_size == PaperSize.A4 else win32con.DMPAPER_A5
+            paper_map = {
+                PaperSize.A4: win32con.DMPAPER_A4,
+                PaperSize.A5: win32con.DMPAPER_A5,
+                PaperSize.A3: getattr(win32con, "DMPAPER_A3", 8),
+                PaperSize.LETTER: getattr(win32con, "DMPAPER_LETTER", 1),
+            }
+            devmode.PaperSize = paper_map.get(hw.paper_size, win32con.DMPAPER_A4)
             devmode.Fields |= win32con.DM_PAPERSIZE
 
             duplex_map = {
@@ -217,18 +245,41 @@ class Win32GDIBackend(PrintBackend):
             devmode.Copies = max(1, int(sub_job.engine_copies))
             devmode.Fields |= win32con.DM_COPIES
 
+            try:
+                devmode.Collate = win32con.DMCOLLATE_TRUE if self.collate else win32con.DMCOLLATE_FALSE
+                devmode.Fields |= win32con.DM_COLLATE
+            except Exception:
+                pass
+
+            if hw.paper_bin:
+                try:
+                    port = str(p_info.get("pPortName") or "")
+                    bin_names = win32print.DeviceCapabilities(printer_name, port, win32con.DC_BINNAMES) or []
+                    bin_ids = win32print.DeviceCapabilities(printer_name, port, win32con.DC_BINS) or []
+                    for bn, bid in zip(bin_names, bin_ids):
+                        if str(bn).strip("\x00 ").strip().casefold() == hw.paper_bin.strip().casefold():
+                            devmode.DefaultSource = int(bid)
+                            devmode.Fields |= win32con.DM_DEFAULTSOURCE
+                            break
+                except Exception:
+                    pass
+
+            current_orient: int | None = None
             if hw.orientation == OrientationMode.LANDSCAPE:
                 devmode.Orientation = win32con.DMORIENT_LANDSCAPE
                 devmode.Fields |= win32con.DM_ORIENTATION
+                current_orient = win32con.DMORIENT_LANDSCAPE
             elif hw.orientation == OrientationMode.PORTRAIT:
                 devmode.Orientation = win32con.DMORIENT_PORTRAIT
                 devmode.Fields |= win32con.DM_ORIENTATION
+                current_orient = win32con.DMORIENT_PORTRAIT
 
             raw_hdc = win32gui.CreateDC("WINSPOOL", printer_name, devmode)
             hdc = win32ui.CreateDCFromHandle(raw_hdc)
 
             logger.info(
-                "Gửi lệnh in [Win32GDI] '%s' (%d tr., %d bản) -> '%s'",
+                "Gửi lệnh in [Win32GDI %d DPI] '%s' (%d tr., %d bản) -> '%s'",
+                self.dpi,
                 sub_job.label,
                 page_count,
                 sub_job.engine_copies,
@@ -236,34 +287,73 @@ class Win32GDIBackend(PrintBackend):
             )
 
             hdc.StartDoc(f"FastPrint - {sub_job.label}")
-            render_scale = 200.0 / 72.0  # 200 DPI balanced speed & sharpness
-            for i in range(page_count):
-                page = pdf_doc[i]
-                pw, ph = page.get_size()
+            render_scale = float(self.dpi) / 72.0
+            is_mono = hw.color == ColorMode.MONOCHROME
+
+            # Render-ahead 2-slot pipeline: render page i+1 while GDI spools page i
+            q: queue.Queue[tuple[int, float, float, object] | Exception | None] = queue.Queue(maxsize=2)
+
+            def _producer() -> None:
+                try:
+                    for idx in range(page_count):
+                        with PDFIUM_LOCK:
+                            pg = pdf_doc[idx]
+                            pw_l, ph_l = pg.get_size()
+                            bmp = pg.render(scale=render_scale, grayscale=is_mono)
+                            try:
+                                pil = bmp.to_pil().copy()
+                            finally:
+                                try:
+                                    bmp.close()
+                                except Exception:
+                                    pass
+                        if is_mono:
+                            pil = pil.convert("L").convert("RGB")
+                        else:
+                            pil = pil.convert("RGB")
+                        q.put((idx, pw_l, ph_l, pil))
+                except Exception as exc:
+                    q.put(exc)
+                finally:
+                    q.put(None)
+
+            prod_t = threading.Thread(target=_producer, daemon=True, name="FastPrint-GdiRender")
+            prod_t.start()
+
+            while True:
+                item = q.get()
+                if item is None:
+                    break
+                if isinstance(item, Exception):
+                    raise item
+                _i, pw, ph, pil_img = item
+
+                # Fix: only call ResetDC when page orientation actually changes!
                 if hw.orientation == OrientationMode.AUTO:
                     target_orient = (
                         win32con.DMORIENT_LANDSCAPE if pw > ph else win32con.DMORIENT_PORTRAIT
                     )
-                    devmode.Orientation = target_orient
-                    devmode.Fields |= win32con.DM_ORIENTATION
-                    win32gui.ResetDC(hdc.GetSafeHdc(), devmode)
-
-                bitmap = page.render(scale=render_scale)
-                pil_img = bitmap.to_pil()
-                if hw.color == ColorMode.MONOCHROME:
-                    pil_img = pil_img.convert("L").convert("RGB")
-                else:
-                    pil_img = pil_img.convert("RGB")
+                    if target_orient != current_orient:
+                        devmode.Orientation = target_orient
+                        devmode.Fields |= win32con.DM_ORIENTATION
+                        win32gui.ResetDC(hdc.GetSafeHdc(), devmode)
+                        current_orient = target_orient
 
                 printable_w = hdc.GetDeviceCaps(win32con.HORZRES)
                 printable_h = hdc.GetDeviceCaps(win32con.VERTRES)
 
+                fit_ratio = min(printable_w / max(1, pil_img.width), printable_h / max(1, pil_img.height))
                 if hw.scale == ScaleMode.FIT:
-                    ratio = min(printable_w / max(1, pil_img.width), printable_h / max(1, pil_img.height))
+                    ratio = fit_ratio
+                elif hw.scale == ScaleMode.SHRINK:
+                    dpi_x = hdc.GetDeviceCaps(win32con.LOGPIXELSX)
+                    dpi_y = hdc.GetDeviceCaps(win32con.LOGPIXELSY)
+                    actual_ratio = min(dpi_x, dpi_y) / float(self.dpi)
+                    ratio = min(fit_ratio, actual_ratio)
                 else:
                     dpi_x = hdc.GetDeviceCaps(win32con.LOGPIXELSX)
                     dpi_y = hdc.GetDeviceCaps(win32con.LOGPIXELSY)
-                    ratio = min(dpi_x, dpi_y) / 200.0
+                    ratio = min(dpi_x, dpi_y) / float(self.dpi)
 
                 draw_w = max(1, int(round(pil_img.width * ratio)))
                 draw_h = max(1, int(round(pil_img.height * ratio)))
@@ -275,6 +365,7 @@ class Win32GDIBackend(PrintBackend):
                 dib.draw(hdc.GetHandleOutput(), (x0, y0, x0 + draw_w, y0 + draw_h))
                 hdc.EndPage()
 
+            prod_t.join(timeout=5.0)
             hdc.EndDoc()
             elapsed = (time.perf_counter() - t0) * 1000.0
             logger.info("Win32GDI hoàn tất '%s' trong %.0f ms.", sub_job.label, elapsed)
@@ -302,10 +393,11 @@ class Win32GDIBackend(PrintBackend):
                 except Exception:
                     pass
             if pdf_doc is not None:
-                try:
-                    pdf_doc.close()
-                except Exception:
-                    pass
+                with PDFIUM_LOCK:
+                    try:
+                        pdf_doc.close()
+                    except Exception:
+                        pass
 
 
 _VIRTUAL_PRINTER_KEYWORDS = (
@@ -347,9 +439,13 @@ def build_pjl_pdf_payload(
         f'@PJL JOB NAME="{safe_name}"',
         f"@PJL SET QTY={qty}",
         f"@PJL SET COPIES={qty}",
-        f"@PJL SET PAPER={hardware.paper_size.value}",
+        f"@PJL SET PAPER={hardware.paper_size.value.upper()}",
         f"@PJL SET RENDERMODE={'COLOR' if hardware.color == ColorMode.COLOR else 'GRAYSCALE'}",
     ]
+    if hardware.paper_bin:
+        safe_bin = "".join(ch if (32 <= ord(ch) < 127 and ch not in ('"', "\\", "\r", "\n")) else "_" for ch in hardware.paper_bin).strip()
+        if safe_bin:
+            lines.append(f'@PJL SET MEDIATRAY="{safe_bin}"')
     if hardware.duplex == DuplexMode.SIMPLEX:
         lines.append("@PJL SET DUPLEX=OFF")
     elif hardware.duplex == DuplexMode.DUPLEX_LONG:
@@ -406,6 +502,48 @@ def _send_raw_bytes_win32(printer_name: str, doc_name: str, payload: bytes) -> N
         win32print.ClosePrinter(h_printer)
 
 
+def _send_raw_file_win32(
+    printer_name: str,
+    doc_name: str,
+    header: bytes,
+    pdf_path: Path,
+    footer: bytes,
+    chunk_size: int = 262144,
+) -> int:
+    """Đẩy dữ liệu RAW PDF theo từng mảnh 256 KB để không ngốn RAM khi in lô hàng trăm MB."""
+    if not sys.platform.startswith("win"):
+        raise PrintEngineError("RAW PDF Direct chỉ hỗ trợ trên Windows.")
+    import win32print
+
+    total_sent = 0
+    h_printer = win32print.OpenPrinter(printer_name)
+    try:
+        win32print.StartDocPrinter(h_printer, 1, (doc_name, None, "RAW"))
+        try:
+            win32print.StartPagePrinter(h_printer)
+            try:
+                if header:
+                    win32print.WritePrinter(h_printer, header)
+                    total_sent += len(header)
+                with open(pdf_path, "rb") as f:
+                    while True:
+                        chunk = f.read(chunk_size)
+                        if not chunk:
+                            break
+                        win32print.WritePrinter(h_printer, chunk)
+                        total_sent += len(chunk)
+                if footer:
+                    win32print.WritePrinter(h_printer, footer)
+                    total_sent += len(footer)
+            finally:
+                win32print.EndPagePrinter(h_printer)
+        finally:
+            win32print.EndDocPrinter(h_printer)
+    finally:
+        win32print.ClosePrinter(h_printer)
+    return total_sent
+
+
 class PdfDirectRawBackend(PrintBackend):
     """Đẩy thẳng PDF gốc (RAW + PJL) xuống máy in hỗ trợ PDF Direct; tự fallback khi không phù hợp."""
 
@@ -418,7 +556,7 @@ class PdfDirectRawBackend(PrintBackend):
         printer_meta_lookup: Callable[[str], tuple[str, str]] | None = None,
     ) -> None:
         self.fallback_backend = fallback_backend
-        self._raw_sender = raw_sender or _send_raw_bytes_win32
+        self._raw_sender = raw_sender
         self._printer_meta_lookup = printer_meta_lookup or _lookup_printer_meta_win32
 
     def print_subjob(
@@ -442,19 +580,38 @@ class PdfDirectRawBackend(PrintBackend):
 
         t0 = time.perf_counter()
         try:
-            pdf_bytes = Path(sub_job.pdf_path).read_bytes()
-            payload = build_pjl_pdf_payload(
-                pdf_bytes,
-                sub_job.hardware,
-                sub_job.engine_copies,
-                job_name=sub_job.label,
-            )
-            self._raw_sender(printer_name, f"FastPrint - {sub_job.label}", payload)
+            doc_title = f"FastPrint - {sub_job.label}"
+            if self._raw_sender is not None:
+                pdf_bytes = Path(sub_job.pdf_path).read_bytes()
+                payload = build_pjl_pdf_payload(
+                    pdf_bytes,
+                    sub_job.hardware,
+                    sub_job.engine_copies,
+                    job_name=sub_job.label,
+                )
+                self._raw_sender(printer_name, doc_title, payload)
+                sent_bytes = len(payload)
+            else:
+                sentinel = b"__FASTPRINT_PDF_SENTINEL__"
+                framed = build_pjl_pdf_payload(
+                    sentinel,
+                    sub_job.hardware,
+                    sub_job.engine_copies,
+                    job_name=sub_job.label,
+                )
+                header, footer = framed.split(sentinel, 1)
+                sent_bytes = _send_raw_file_win32(
+                    printer_name,
+                    doc_title,
+                    header,
+                    Path(sub_job.pdf_path),
+                    footer,
+                )
             elapsed = (time.perf_counter() - t0) * 1000.0
             logger.info(
                 "PDF-Direct-RAW đã đẩy '%s' (%.2f MB, %d tr., %d bản) -> '%s' trong %.0f ms.",
                 sub_job.label,
-                len(payload) / (1024.0 * 1024.0),
+                sent_bytes / (1024.0 * 1024.0),
                 sub_job.total_pdf_pages,
                 sub_job.engine_copies,
                 printer_name,
@@ -477,15 +634,20 @@ class PdfDirectRawBackend(PrintBackend):
             return self.fallback_backend.print_subjob(sub_job, printer_name, timeout_sec=timeout_sec)
 
 
-def select_print_backend(paths: AppPaths | None = None, preferred: str = "auto") -> PrintBackend:
+def select_print_backend(
+    paths: AppPaths | None = None,
+    preferred: str = "auto",
+    gdi_dpi: int = 200,
+    collate: bool = True,
+) -> PrintBackend:
     """Ưu tiên PDF Direct (nếu chọn) hoặc SumatraPDF portable; ngược lại dùng Win32 GDI."""
     if preferred == "gdi":
-        logger.info("Chọn thủ công backend Win32 GDI.")
-        return Win32GDIBackend()
+        logger.info("Chọn thủ công backend Win32 GDI (%d DPI).", gdi_dpi)
+        return Win32GDIBackend(dpi=gdi_dpi, collate=collate)
 
     sumatra = locate_sumatra_pdf(paths)
     fallback: PrintBackend = (
-        SumatraPDFBackend(sumatra) if sumatra is not None else Win32GDIBackend()
+        SumatraPDFBackend(sumatra) if sumatra is not None else Win32GDIBackend(dpi=gdi_dpi, collate=collate)
     )
 
     if preferred == "pdf_direct":
@@ -502,42 +664,10 @@ def select_print_backend(paths: AppPaths | None = None, preferred: str = "auto")
 
 def split_pdf_odd_even(src_pdf: Path, output_dir: Path, prefix: str = "mdup") -> tuple[Path, Path | None]:
     """Tách file PDF thành trang lẻ (mặt 1) và trang chẵn (mặt 2, đảo ngược để lật giấy dễ dàng)."""
-    from pypdf import PdfReader, PdfWriter
-
-    reader = PdfReader(str(src_pdf))
-    if reader.is_encrypted:
-        reader.decrypt("")
-    total = len(reader.pages)
-    if total <= 0:
-        raise PrintEngineError(f"File PDF '{src_pdf.name}' không có trang nào.")
-
-    out_dir = Path(output_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    odd_writer = PdfWriter()
-    even_pages = []
-    for idx in range(total):
-        page = reader.pages[idx]
-        if idx % 2 == 0:
-            odd_writer.add_page(page)
-        else:
-            even_pages.append(page)
-
-    odd_path = out_dir / f"{prefix}_odd.pdf"
-    with open(odd_path, "wb") as f:
-        odd_writer.write(f)
-
-    if not even_pages:
-        return odd_path, None
-
-    even_writer = PdfWriter()
-    for page in reversed(even_pages):
-        even_writer.add_page(page)
-    even_path = out_dir / f"{prefix}_even.pdf"
-    with open(even_path, "wb") as f:
-        even_writer.write(f)
-
-    return odd_path, even_path
+    try:
+        return fast_pdf_split_odd_even(src_pdf, output_dir, prefix=prefix)
+    except ValueError as exc:
+        raise PrintEngineError(str(exc)) from exc
 
 
 def print_subjob_manual_duplex(

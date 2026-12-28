@@ -16,10 +16,14 @@ hiddenimports = [
     "win32ui",
     "win32gui",
     "win32con",
+    "win32process",
+    "win32service",
     "win32com",
     "win32com.client",
     "pythoncom",
     "pywintypes",
+    "fastprint.pdf_fast",
+    "fastprint.cover_pages",
 ]
 
 # Collect WebView2 + pythonnet + pystray + PDFium binaries/data

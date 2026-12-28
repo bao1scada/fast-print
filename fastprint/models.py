@@ -27,6 +27,8 @@ class FileStatus(str, Enum):
 class PaperSize(str, Enum):
     A4 = "A4"
     A5 = "A5"
+    A3 = "A3"
+    LETTER = "Letter"
 
 
 class DuplexMode(str, Enum):
@@ -43,6 +45,7 @@ class OrientationMode(str, Enum):
 
 class ScaleMode(str, Enum):
     FIT = "fit"
+    SHRINK = "shrink"
     ACTUAL = "actual"
 
 
@@ -64,6 +67,8 @@ class ExcelSheetMode(str, Enum):
 class PageRangeMode(str, Enum):
     ALL = "all"
     FIRST = "first"
+    ODD = "odd"
+    EVEN = "even"
     CUSTOM = "custom"
 
 
@@ -106,23 +111,32 @@ def _parse_float(value: Any, default: float, min_val: float = 0.5, max_val: floa
 @dataclass
 class PrintSettings:
     printer_name: str = ""
+    paper_bin: str = ""
     dispatch_mode: DispatchMode = DispatchMode.MERGED
     paper_size: PaperSize = PaperSize.A4
     copies: int = 1
-    duplex: DuplexMode = DuplexMode.SIMPLEX
-    orientation: OrientationMode = OrientationMode.AUTO
+    duplex: DuplexMode = DuplexMode.DUPLEX_SHORT
+    orientation: OrientationMode = OrientationMode.PORTRAIT
     scale: ScaleMode = ScaleMode.FIT
     color: ColorMode = ColorMode.MONOCHROME
     page_range_mode: PageRangeMode = PageRangeMode.ALL
     page_range_custom: str = ""
+    reverse_order: bool = False
+    collate: bool = True
+    max_pages_per_job: int = 0
+    gdi_dpi: int = 200
+    skip_blank_pages: bool = False
     excel_auto_fit: bool = False
     excel_sheet_mode: ExcelSheetMode = ExcelSheetMode.ALL_VISIBLE
     excel_fast_export: bool = True
+    excel_workers: int = 3
+    cover_sheet: bool = True
+    wait_printer_idle: bool = True
     duplex_blank_padding: bool = True
     manual_duplex: bool = False
     pipeline_print: bool = False
-    settings_schema_version: int = 2
-    print_engine: str = "auto"
+    settings_schema_version: int = 3
+    print_engine: str = "pdf_direct"
     page_warn_threshold: int = 100
     watch_folder_path: str = ""
     watch_recursive: bool = False
@@ -136,6 +150,7 @@ class PrintSettings:
 
         return {
             "printer_name": self.printer_name,
+            "paper_bin": self.paper_bin,
             "dispatch_mode": _v(self.dispatch_mode),
             "paper_size": _v(self.paper_size),
             "copies": self.copies,
@@ -145,9 +160,17 @@ class PrintSettings:
             "color": _v(self.color),
             "page_range_mode": _v(self.page_range_mode),
             "page_range_custom": self.page_range_custom,
+            "reverse_order": self.reverse_order,
+            "collate": self.collate,
+            "max_pages_per_job": self.max_pages_per_job,
+            "gdi_dpi": self.gdi_dpi,
+            "skip_blank_pages": self.skip_blank_pages,
             "excel_auto_fit": self.excel_auto_fit,
             "excel_sheet_mode": _v(self.excel_sheet_mode),
             "excel_fast_export": self.excel_fast_export,
+            "excel_workers": self.excel_workers,
+            "cover_sheet": self.cover_sheet,
+            "wait_printer_idle": self.wait_printer_idle,
             "duplex_blank_padding": self.duplex_blank_padding,
             "manual_duplex": self.manual_duplex,
             "pipeline_print": self.pipeline_print,
@@ -168,6 +191,7 @@ class PrintSettings:
         defaults = cls()
         return cls(
             printer_name=str(data.get("printer_name", defaults.printer_name) or ""),
+            paper_bin=str(data.get("paper_bin", defaults.paper_bin) or ""),
             dispatch_mode=_parse_enum(DispatchMode, data.get("dispatch_mode"), defaults.dispatch_mode),
             paper_size=_parse_enum(PaperSize, data.get("paper_size"), defaults.paper_size),
             copies=_parse_int(data.get("copies"), defaults.copies, 1, 99),
@@ -177,9 +201,21 @@ class PrintSettings:
             color=_parse_enum(ColorMode, data.get("color"), defaults.color),
             page_range_mode=_parse_enum(PageRangeMode, data.get("page_range_mode"), defaults.page_range_mode),
             page_range_custom=str(data.get("page_range_custom", defaults.page_range_custom) or ""),
+            reverse_order=bool(data.get("reverse_order", defaults.reverse_order)),
+            collate=bool(data.get("collate", defaults.collate)),
+            max_pages_per_job=_parse_int(data.get("max_pages_per_job"), defaults.max_pages_per_job, 0, 50000),
+            gdi_dpi=(
+                _parse_int(data.get("gdi_dpi"), defaults.gdi_dpi, 150, 300)
+                if _parse_int(data.get("gdi_dpi"), defaults.gdi_dpi, 150, 300) in (150, 200, 300)
+                else 200
+            ),
+            skip_blank_pages=bool(data.get("skip_blank_pages", defaults.skip_blank_pages)),
             excel_auto_fit=bool(data.get("excel_auto_fit", defaults.excel_auto_fit)),
             excel_sheet_mode=_parse_enum(ExcelSheetMode, data.get("excel_sheet_mode"), defaults.excel_sheet_mode),
             excel_fast_export=bool(data.get("excel_fast_export", defaults.excel_fast_export)),
+            excel_workers=_parse_int(data.get("excel_workers"), defaults.excel_workers, 1, 4),
+            cover_sheet=bool(data.get("cover_sheet", defaults.cover_sheet)),
+            wait_printer_idle=bool(data.get("wait_printer_idle", defaults.wait_printer_idle)),
             duplex_blank_padding=bool(data.get("duplex_blank_padding", defaults.duplex_blank_padding)),
             manual_duplex=bool(data.get("manual_duplex", defaults.manual_duplex)),
             pipeline_print=bool(data.get("pipeline_print", defaults.pipeline_print)),
@@ -261,7 +297,12 @@ class FileOverride:
             }
             parts.append(labels_o[self.orientation])
         if self.scale is not None:
-            parts.append("Vừa trang" if self.scale == ScaleMode.FIT else "Tỷ lệ gốc")
+            scale_labels = {
+                ScaleMode.FIT: "Vừa trang",
+                ScaleMode.SHRINK: "Chỉ thu nhỏ",
+                ScaleMode.ACTUAL: "Tỷ lệ gốc",
+            }
+            parts.append(scale_labels.get(self.scale, self.scale.value))
         if self.color is not None:
             parts.append("Màu" if self.color == ColorMode.COLOR else "Đen trắng")
         if self.page_range_mode is not None:
@@ -269,6 +310,10 @@ class FileOverride:
                 parts.append("Tất cả tr.")
             elif self.page_range_mode == PageRangeMode.FIRST:
                 parts.append("Tr. đầu")
+            elif self.page_range_mode == PageRangeMode.ODD:
+                parts.append("Tr. lẻ")
+            elif self.page_range_mode == PageRangeMode.EVEN:
+                parts.append("Tr. chẵn")
             else:
                 parts.append(f"Tr. {self.page_range_custom or '?'}")
         if int(self.image_rotation) % 360 != 0:
@@ -301,6 +346,7 @@ class HardwarePrintProfile:
     orientation: OrientationMode
     scale: ScaleMode
     color: ColorMode
+    paper_bin: str = ""
 
 
 @dataclass(frozen=True)
@@ -318,6 +364,7 @@ def resolve_effective_config(global_cfg: PrintSettings, override: FileOverride) 
         orientation=override.orientation if override.orientation is not None else global_cfg.orientation,
         scale=override.scale if override.scale is not None else global_cfg.scale,
         color=override.color if override.color is not None else global_cfg.color,
+        paper_bin=global_cfg.paper_bin,
     )
     copies = override.copies if override.copies is not None else global_cfg.copies
     pr_mode = override.page_range_mode if override.page_range_mode is not None else global_cfg.page_range_mode
